@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import Busy, VBAError, files, mac, source
@@ -62,7 +63,7 @@ def list_macros(host, file=None):
             for m, ps in p.procedures().items()}}
 
 
-def pull(host, names, file=None):
+def extract(host, names, file=None):
     path = macro_file(host, file)
     with files.Project(host, path) as p:
         module = None
@@ -126,7 +127,7 @@ def target(host, doc=None, new=False, in_place=False):
     copied = host.key == "excel" and not in_place
     if copied and path.suffix.lower() in mac.MACRO_TYPES:
         raise VBAError(f"{path.name} can hold macros, so opening a copy may prompt: save it as .xlsx and use that, "
-                       "or open it yourself and use --in-place (command line only; changes the file)")
+                       "or open it yourself and use --in-place (changes the file)")
     mac.start(host)
     if copied:
         folder = files.home() / "copies"
@@ -137,7 +138,13 @@ def target(host, doc=None, new=False, in_place=False):
     return mac.open_target(host, path), path, copied
 
 
-def run_code(host, code, macro, args=(), doc=None, new=False, in_place=False, timeout=60):
+def run_code(host, code, macro, args=(), doc=None, new=False, in_place=False, timeout=60, track=None):
+    if track not in (None, "on", "off"):
+        raise VBAError("--track: on or off")
+    if track and host.key != "word":
+        raise VBAError("--track is for word")
+    if not 1 <= timeout <= 600:
+        raise VBAError("--timeout: 1 to 600")
     warnings = check_dev(host, code)
     # fail on a wrong macro name before anything opens
     mac.runner(host, code, macro, args, "", "")
@@ -145,7 +152,7 @@ def run_code(host, code, macro, args=(), doc=None, new=False, in_place=False, ti
         # before the target, which would start Excel without it
         mac.ensure_loader(host)
     name, path, copied = target(host, doc, new, in_place)
-    result = mac.run(host, source.normalize(code), macro, list(args), name, timeout)
+    result = mac.run(host, source.normalize(code), macro, list(args), name, timeout, track)
     return {"result": result, "target": str(path or name), "copy": copied, "warnings": warnings}
 
 
@@ -171,10 +178,14 @@ def execute(host, code, macro, args=(), **where):
     return answer
 
 
-def unload(host):
-    had = mac.unload(host)
+def unload(host, loader=False):
+    if loader and host.key != "excel":
+        raise VBAError("--loader is for excel")
+    answer = {"unloaded": mac.unload(host)}
     dev_source(host).unlink(missing_ok=True)
-    return {"unloaded": had}
+    if loader:
+        answer["loader_removed"] = mac.remove_loader(host)
+    return answer
 
 
 def status(host):
@@ -188,30 +199,27 @@ def status(host):
     return answer
 
 
-def install(host, code, file=None, module=None, dry_run=False):
-    """Put procedures in the user's macro file: backed up, checked, and only with the app closed."""
+def rewrite(host, file, edit, dry_run):
+    """Change one module of the user's macro file: backed up, checked, and only with the app closed.
+
+    edit(project) gives the module, its text before and after, and what to report.
+    """
     path = macro_file(host, file)
-    code = source.normalize(code)
     targets = [path]
     if path.suffix.lower() == ".ppam" and path.with_suffix(".pptm").exists():
         raise VBAError(f"use --file {path.with_suffix('.pptm')}: it is the source, and the .ppam is updated with it")
     if path.suffix.lower() == ".pptm" and path.with_suffix(".ppam").exists():
         targets.append(path.with_suffix(".ppam"))
-    if not dry_run and files.running(host):
-        raise VBAError(f"quit {host.app} first: it would not see the change, and could overwrite it")
+    if not dry_run:
+        require_closed(host)
 
     projects = [files.Project(host, t) for t in targets]
     try:
         # everything is checked before anything is written
         plans = []
-        names = [p.name for p in source.procedures(code)]
         for p in projects:
-            where = p.module_for(names, module)
-            old = p.modules()[where].replace("\r\n", "\n")
-            text, replaced, added = source.merge(old, code)
-            diff = "".join(difflib.unified_diff(old.splitlines(True), text.splitlines(True),
-                                                f"{p.path.name}:{where}", f"{p.path.name}:{where} (new)", n=1))
-            plans.append({"project": p, "module": where, "replaced": replaced, "added": added, "diff": diff,
+            where, old, text, report = edit(p)
+            plans.append({"project": p, "module": where, **report, "diff": diff(f"{p.path.name}:{where}", old, text),
                           "new": p.saved(where, text) if text != old else None})
         answer = []
         for plan in plans:
@@ -229,3 +237,89 @@ def install(host, code, file=None, module=None, dry_run=False):
     finally:
         for p in projects:
             p.__exit__()
+
+
+def require_closed(host):
+    if files.running(host):
+        raise VBAError(f"quit {host.app} first: it would not see the change, and could overwrite it")
+
+
+def diff(name, old, new):
+    return "".join(difflib.unified_diff(old.splitlines(True), new.splitlines(True), name, f"{name} (new)", n=1))
+
+
+def apply(host, code, file=None, module=None, dry_run=False):
+    """Put procedures in the user's macro file."""
+    code = source.normalize(code)
+    names = [p.name for p in source.procedures(code)]
+    if not names:
+        raise VBAError("the code has no procedure")
+
+    def edit(project):
+        where = project.module_for(names, module)
+        old = project.modules()[where].replace("\r\n", "\n")
+        text, replaced, added = source.merge(old, code)
+        return where, old, text, {"replaced": replaced, "added": added}
+    return rewrite(host, file, edit, dry_run)
+
+
+def remove(host, names, file=None, module=None, dry_run=False):
+    """Take procedures out of the user's macro file."""
+    def edit(project):
+        there = {p.name.lower() for ps in project.procedures().values() for p in ps}
+        missing = [n for n in names if n.lower() not in there]
+        if missing:
+            raise VBAError(f"not found: {', '.join(missing)}")
+        where = project.module_for(names, module)
+        old = project.modules()[where].replace("\r\n", "\n")
+        text, removed = source.remove(old, names)
+        keys = {n.lower() for n in removed}
+        users = sorted({p.name for m, ps in project.procedures().items() for p in ps
+                        if not (m == where and p.name.lower() in keys) and source.called(p, keys)})
+        return where, old, text, {"removed": removed, "used_by": users}
+    return rewrite(host, file, edit, dry_run)
+
+
+def restore(host, name=None, file=None, dry_run=False):
+    """List the backups of a macro file, or put one back as the whole file."""
+    path = macro_file(host, file)
+    found = {p.name: p for p, original, _ in files.stamped("backups") if original == path.name}
+    if not name:
+        return {"file": str(path), "backups": list(found)}
+    if name not in found:
+        raise VBAError(f"no backup {name} of {path.name}; run restore without a name to list them")
+    if not dry_run:
+        require_closed(host)
+    answer = {"file": str(path), "dry_run": dry_run, "changed": found[name].read_bytes() != path.read_bytes()}
+    other = path.with_suffix({".pptm": ".ppam", ".ppam": ".pptm"}.get(path.suffix.lower(), path.suffix))
+    answer["warnings"] = [f"{other.name} beside it is not restored"] if other != path and other.exists() else []
+    with files.Project(host, found[name]) as p:
+        after = p.modules()     # a damaged backup fails here
+    if dry_run:
+        with files.Project(host, path) as p:
+            before = p.modules()
+        answer["diff"] = "".join(
+            diff(f"{path.name}:{m}", before.get(m, "").replace("\r\n", "\n"), after.get(m, "").replace("\r\n", "\n"))
+            for m in sorted({*before, *after}))
+    elif answer["changed"]:
+        answer["backup"] = str(files.backup(path))
+        files.replace(path, found[name])
+    return answer
+
+
+def prune(days=30, dry_run=False):
+    """Delete old backups and Excel copies, but never the newest backup of a file or a copy that is open."""
+    if not 0 <= days <= 36500:
+        raise VBAError("--days: 0 to 36500")
+    limit = datetime.now() - timedelta(days=days)
+    kept, old = set(), []
+    for path, original, when in files.stamped("backups"):
+        if original in kept and when <= limit:
+            old.append(path)
+        kept.add(original)
+    old += [path for path, _, when in files.stamped("copies")
+            if when <= limit and not path.with_name("~$" + path.name).exists()]
+    if not dry_run:
+        for path in old:
+            path.unlink()
+    return {"dry_run": dry_run, "files": [str(p) for p in old]}

@@ -74,19 +74,33 @@ RUNNER_CODE = '''
 Public Sub {runner}()
     Dim vbaDevOut As Variant
     Dim vbaDevText As String
+    Dim vbaDevDoc As Object
+    Dim vbaDevWas As Boolean
+    Dim vbaDevLevel As Long
     On Error GoTo VBADevFail
     If Not VBADevTarget() Then
         VBADevReport "ERR", "the active file is not the target; nothing was run"
         Exit Sub
     End If
+    {undo}
+    {track}
     {call}
     On Error Resume Next
+    {untrack}
+    {undone}
     vbaDevText = "(a value that is not text)"
     vbaDevText = CStr(vbaDevOut)
     VBADevReport "OK", vbaDevText
     Exit Sub
 VBADevFail:
     VBADevReport "ERR", "Error " & Err.Number & ": " & Err.Description
+    {untrack}
+    {undone}
+End Sub
+{undocode}
+Private Sub VBADevUntrack(doc As Object, was As Boolean)
+    On Error Resume Next
+    doc.TrackRevisions = was
 End Sub
 
 Private Function VBADevTarget() As Boolean
@@ -124,6 +138,38 @@ End Sub
 '''
 
 
+# before and after the macro: one undo step in Word, and Track Changes as asked, then as it was, also after an error
+UNDO = {
+    "word": ("vbaDevLevel = VBADevUndoStart()", "VBADevUndoEnd vbaDevLevel"),
+    "powerpoint": ("", ""),     # StartNewUndoEntry did not compile on a Mac
+    "excel": ("", ""),          # cannot undo a macro
+}
+UNDO_CODE = {
+    "word": '''
+Private Function VBADevUndoStart() As Long
+    On Error Resume Next
+    VBADevUndoStart = Application.UndoRecord.CustomRecordLevel
+    Application.UndoRecord.StartCustomRecord {title}
+End Function
+
+Private Sub VBADevUndoEnd(level As Long)
+    Dim i As Long
+    On Error Resume Next
+    For i = 1 To 20
+        If Application.UndoRecord.CustomRecordLevel <= level Then Exit For
+        Application.UndoRecord.EndCustomRecord
+    Next i
+End Sub
+''',
+    "powerpoint": "",
+    "excel": "",
+}
+TRACK = """Set vbaDevDoc = ActiveDocument
+    vbaDevWas = vbaDevDoc.TrackRevisions
+    vbaDevDoc.TrackRevisions = {onoff}"""
+UNTRACK = "VBADevUntrack vbaDevDoc, vbaDevWas"
+
+
 def literal(text):
     """A VBA string expression; non-ASCII as ChrW, which any code page can hold."""
     data = text.encode("utf-16-le")
@@ -149,7 +195,7 @@ def decode(text):
 
 def require_mac():
     if sys.platform != "darwin":
-        raise VBAError("load, run, exec, unload and status need a Mac so far; list, pull and install work here")
+        raise VBAError("load, run, exec, unload and status need a Mac so far; list, extract, apply, remove, restore and prune work here")
 
 
 def osa(script, *args, timeout=30):
@@ -414,7 +460,7 @@ def new_target(host):
     return name
 
 
-def runner(host, code, macro, args, target, nonce):
+def runner(host, code, macro, args, target, nonce, track=None):
     """The code with a caller that checks the target, catches errors and reports through a file."""
     procs = {p.name.lower(): p for p in source.procedures(code) if not p.kind.startswith("property")}
     proc = procs.get(macro.lower())
@@ -424,18 +470,21 @@ def runner(host, code, macro, args, target, nonce):
     call = f"vbaDevOut = {proc.name}({given})" if proc.kind == "function" else f"{proc.name} {given}".rstrip()
     saved = "/" in target
     tail = "/" + "/".join(unquote(target).split("/")[-2:]) if saved else ""
-    text = RUNNER_CODE
-    for key, value in {
+    values = {
         "runner": RUNNER, "call": call, "active": VBA_ACTIVE[host.key], "tail": literal(tail),
+        "track": TRACK.replace("{onoff}", str(track == "on")) if track else "", "untrack": UNTRACK if track else "",
+        "undo": UNDO[host.key][0], "undone": UNDO[host.key][1],
+        "undocode": UNDO_CODE[host.key].replace("{title}", literal(f"VBA {proc.name}"[:60])),
         "name": literal("" if saved else target), "result": literal(str(RESULT)), "nonce": literal(nonce),
-    }.items():
-        text = text.replace("{" + key + "}", value)
+    }
+    # in one pass: a value may itself hold braces
+    text = re.sub(r"\{(\w+)\}", lambda m: values[m[1]], RUNNER_CODE)
     return source.normalize(code).rstrip() + text
 
 
-def run(host, code, macro, args, target, timeout):
+def run(host, code, macro, args, target, timeout, track=None):
     nonce = files.stamp()
-    load(host, runner(host, code, macro, args, target, nonce))
+    load(host, runner(host, code, macro, args, target, nonce, track))
     RESULT.unlink(missing_ok=True)
     command = f'run VB macro macro name "{MACRO[host.key]}"'
     if host.key == "excel":

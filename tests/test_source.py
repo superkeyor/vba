@@ -61,6 +61,15 @@ def test_merge_replaces_only_the_procedure_and_keeps_its_shortcut():
         '    \' End Sub in a comment, and Unused in one\n    MsgBox Text("End Sub")\n', "    Beep\n")
 
 
+def test_remove():
+    text = ("Attribute VB_Name = \"M\"\nOption Explicit\n\n' about A\nSub A()\nEnd Sub\n\n' about B\nSub B()\nEnd Sub\n\n"
+            "Property Get P()\nEnd Property\nProperty Let P(v)\nEnd Property\n")
+    left, gone = source.remove(text, ["a", "P"])
+    assert left == "Attribute VB_Name = \"M\"\nOption Explicit\n\n' about B\nSub B()\nEnd Sub\n" and gone == ["A", "P"]
+    with pytest.raises(VBAError, match="not found: Nope"):
+        source.remove(text, ["A", "Nope"])
+
+
 def test_merge_adds():
     text, replaced, added = source.merge(MODULE, "Private Const MORE = 1\nSub Fresh()\nEnd Sub\n")
     assert (replaced, added) == ([], ["Fresh"])

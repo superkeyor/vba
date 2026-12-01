@@ -1,9 +1,10 @@
+import json
 import subprocess
 import sys
 
 import pytest
 
-from vba import VBAError, core, files
+from vba import VBAError, core, files, mcp
 
 CODE = "Public Sub First()\n    Beep\nEnd Sub\n\nPublic Function Twice(n)\n    Twice = n * 2\nEnd Function\n"
 NEW = "Public Sub First()\n    Debug.Print 1\nEnd Sub\n"
@@ -25,18 +26,18 @@ def test_round_trip(app, tmp_path):
     host, path = make(app, tmp_path)
     before = path.read_bytes()
     assert [p["name"] for p in core.list_macros(host, path)["modules"]["Module1"]] == ["First", "Twice"]
-    assert "Twice" in core.pull(host, ["Twice"], path)
+    assert "Twice" in core.extract(host, ["Twice"], path)
 
-    assert core.install(host, NEW, path, dry_run=True)["files"][0]["changed"]
+    assert core.apply(host, NEW, path, dry_run=True)["files"][0]["changed"]
     assert path.read_bytes() == before and not (tmp_path / "home").exists()
 
-    done = core.install(host, NEW, path)["files"][0]
+    done = core.apply(host, NEW, path)["files"][0]
     assert done["replaced"] == ["First"] and files.Path(done["backup"]).read_bytes() == before
-    assert "Debug.Print 1" in core.pull(host, ["First"], path)
-    assert "n * 2" in core.pull(host, ["Twice"], path)
+    assert "Debug.Print 1" in core.extract(host, ["First"], path)
+    assert "n * 2" in core.extract(host, ["Twice"], path)
 
     after = path.read_bytes()
-    assert not core.install(host, NEW, path)["files"][0]["changed"]
+    assert not core.apply(host, NEW, path)["files"][0]["changed"]
     assert path.read_bytes() == after
     assert list(path.parent.glob(".vba-*")) == [] and len(list((tmp_path / "home/backups").iterdir())) == 1
 
@@ -45,24 +46,24 @@ def test_powerpoint_source_and_addin_stay_in_step(tmp_path):
     host, addin = make("powerpoint", tmp_path)
     files.retype(addin, tmp_path / "mine.pptm", host.retype[1], host.retype[0])
     with pytest.raises(VBAError, match="is the source"):
-        core.install(host, NEW, addin)
-    assert len(core.install(host, NEW, tmp_path / "mine.pptm")["files"]) == 2
-    assert core.pull(host, ["First"], addin) == core.pull(host, ["First"], tmp_path / "mine.pptm")
+        core.apply(host, NEW, addin)
+    assert len(core.apply(host, NEW, tmp_path / "mine.pptm")["files"]) == 2
+    assert core.extract(host, ["First"], addin) == core.extract(host, ["First"], tmp_path / "mine.pptm")
 
 
-def test_install_refuses_while_the_app_runs(tmp_path, monkeypatch):
+def test_apply_refuses_while_the_app_runs(tmp_path, monkeypatch):
     host, path = make("word", tmp_path)
     before = path.read_bytes()
     monkeypatch.setattr(files, "running", lambda h: True)
     with pytest.raises(VBAError, match="quit Microsoft Word"):
-        core.install(host, NEW, path)
+        core.apply(host, NEW, path)
     assert path.read_bytes() == before
 
 
 def test_bad_files(tmp_path):
     host = files.HOSTS["word"]
     with pytest.raises(VBAError, match="word files are"):
-        core.install(host, NEW, tmp_path / "a.docx")
+        core.apply(host, NEW, tmp_path / "a.docx")
     with pytest.raises(VBAError, match="no such file"):
         core.list_macros(host, tmp_path / "a.dotm")
 
@@ -71,9 +72,105 @@ def test_unsupported_characters_are_refused(tmp_path):
     host, path = make("word", tmp_path)
     before = path.read_bytes()
     with pytest.raises(Exception):
-        core.install(host, 'Sub First()\n    MsgBox "你\U0001f600"\nEnd Sub\n', path)
+        core.apply(host, 'Sub First()\n    MsgBox "你\U0001f600"\nEnd Sub\n', path)
     assert path.read_bytes() == before
 
+
+@pytest.mark.parametrize("app", files.HOSTS)
+def test_remove_and_restore(app, tmp_path):
+    host, path = make(app, tmp_path)
+    before = path.read_bytes()
+    assert core.remove(host, ["FIRST"], path, dry_run=True)["files"][0]["changed"]
+    assert path.read_bytes() == before and not (tmp_path / "home").exists()
+
+    done = core.remove(host, ["FIRST"], path)["files"][0]
+    assert done["removed"] == ["First"] and done["used_by"] == []
+    assert [p["name"] for p in core.list_macros(host, path)["modules"]["Module1"]] == ["Twice"]
+    with pytest.raises(VBAError, match="not found: First"):
+        core.remove(host, ["First"], path)
+
+    removed = path.read_bytes()
+    name = core.restore(host, file=path)["backups"][0]
+    assert "+Public Sub First" in core.restore(host, name, path, dry_run=True)["diff"] and path.read_bytes() == removed
+    done = core.restore(host, name, path)
+    assert path.read_bytes() == before and files.Path(done["backup"]).read_bytes() == removed
+    assert not core.restore(host, name, path)["changed"] and len(core.restore(host, file=path)["backups"]) == 2
+    for bad in ("nope", "../" + name):
+        with pytest.raises(VBAError, match="no backup"):
+            core.restore(host, bad, path)
+
+
+def test_remove_names_what_still_uses_it(tmp_path):
+    host, path = make("word", tmp_path)
+    core.apply(host, "Sub User()\n    First\nEnd Sub\n", path)
+    assert core.remove(host, ["First"], path, dry_run=True)["files"][0]["used_by"] == ["User"]
+
+
+def test_remove_and_restore_refuse_while_the_app_runs(tmp_path, monkeypatch):
+    host, path = make("word", tmp_path)
+    name = files.backup(path).name
+    before = path.read_bytes()
+    monkeypatch.setattr(files, "running", lambda h: True)
+    for action in (lambda: core.remove(host, ["First"], path), lambda: core.restore(host, name, path)):
+        with pytest.raises(VBAError, match="quit Microsoft Word"):
+            action()
+    assert path.read_bytes() == before
+
+
+def test_damaged_backup_is_not_restored(tmp_path):
+    host, path = make("word", tmp_path)
+    before = path.read_bytes()
+    bad = files.backup(path)
+    bad.write_bytes(b"not a file")
+    with pytest.raises(VBAError, match="cannot be read"):
+        core.restore(host, bad.name, path)
+    assert path.read_bytes() == before
+
+
+def test_prune(tmp_path):
+    home = tmp_path / "home"
+    names = {
+        "backups": ["a-20200101-000000-000000.dotm", "a-20200102-000000-000000.dotm", "b-20200101-000000-000000.dotm",
+                    "mine.dotm", "c-20209999-000000-000000.dotm"],
+        "copies": ["x-20200101-000000-000000.xlsx", "o-20200101-000000-000000.xlsx", "~$o-20200101-000000-000000.xlsx",
+                   f"new-{files.stamp()}.xlsx"],
+    }
+    for folder, found in names.items():
+        (home / folder).mkdir(parents=True)
+        for name in found:
+            (home / folder / name).touch()
+    expected = {"a-20200101-000000-000000.dotm", "x-20200101-000000-000000.xlsx"}
+    assert {files.Path(f).name for f in core.prune(dry_run=True)["files"]} == expected
+    assert len(list(home.rglob("*.*"))) == 9
+    core.prune()
+    assert {p.name for p in home.rglob("*.*")} == {n for found in names.values() for n in found} - expected
+    assert core.prune()["files"] == []
+    for days in (-1, 999999999):
+        with pytest.raises(VBAError, match="0 to 36500"):
+            core.prune(days)
+
+
+def test_remove_looks_in_all_modules(tmp_path):
+    host, path = make("word", tmp_path)
+    file = host.library(path)
+    file.vba_project().add_module("Other", "Sub Third()\r\nEnd Sub\r\n")
+    file.save(path)
+    file.close()
+    with pytest.raises(VBAError, match="not found: Nope"):
+        core.remove(host, ["Nope"], path)
+    with pytest.raises(VBAError, match="--module: "):
+        core.remove(host, ["First", "Third"], path)
+    with pytest.raises(VBAError, match="no procedure"):
+        core.apply(host, "' nothing", path)
+    assert core.remove(host, ["Third"], path)["files"][0]["module"] == "Other"
+
+
+@pytest.mark.parametrize("name", ["a.dotm", "a.ppam"])
+def test_damaged_file(tmp_path, name):
+    path = tmp_path / name
+    path.write_bytes(b"not a file")
+    with pytest.raises(VBAError, match="cannot be read"):
+        core.list_macros(files.HOSTS["word" if name.endswith("dotm") else "powerpoint"], path)
 
 def test_windows_paths_and_process_check(tmp_path, monkeypatch):
     monkeypatch.undo()
@@ -103,3 +200,21 @@ def test_live_is_refused_elsewhere(platform, monkeypatch):
                        lambda: core.run_code(host, CODE, "First", new=True)):
             with pytest.raises(VBAError, match="need a Mac"):
                 action()
+
+
+def test_mcp_changes_files_like_the_command_line(tmp_path):
+    host, path = make("word", tmp_path)
+    before = path.read_bytes()
+
+    def call(name, **args):
+        answer = mcp.call(name, {"app": "word", "file": str(path), **args})
+        assert not answer["isError"], answer
+        return answer["content"][0]["text"]
+    assert "Debug.Print 1" in call("apply", code=NEW, dry_run=True) and path.read_bytes() == before
+    call("apply", code=NEW)
+    assert "Debug.Print 1" in call("extract", names=["First"])
+    call("remove", names=["First"])
+    name = json.loads(call("restore"))["backups"][-1]
+    call("restore", backup=name)
+    assert path.read_bytes() == before
+    assert json.loads(mcp.call("prune", {"dry_run": True})["content"][0]["text"])["files"] == []

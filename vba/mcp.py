@@ -1,7 +1,6 @@
 """MCP server over stdio: newline-delimited JSON-RPC, standard library only.
 
-install is left out on purpose: changing the user's own macro files takes a person at the command line.
-Excel always works on a copy for the same reason.
+It mirrors the command line: the same commands and options, with code as text both ways (no -o).
 """
 
 import json
@@ -18,51 +17,76 @@ WHERE = {
     "args": {"type": "array", "items": TEXT, "description": "Passed as text"},
     "doc": {"type": "string", "description": "Full path of the file to run on. Give this or new."},
     "new": {"type": "boolean", "description": "Run on a new blank file, left open"},
+    "in_place": {"type": "boolean", "description": "Excel: use the file itself instead of a copy"},
+    "track": {"type": "string", "enum": ["on", "off"],
+              "description": "Word: Track Changes for the run, then as it was; default as the document has it"},
     "timeout": {"type": "integer", "minimum": 1, "maximum": 600},
 }
+DRY_RUN = {"type": "boolean", "description": "Show the change without writing"}
+NAMES = {"type": "array", "items": TEXT, "minItems": 1}
+MODULE = {"type": "string", "description": "Module, when the names do not tell which one"}
 CODE = {"type": "string", "description": "VBA source of a standard module"}
 
 INSTRUCTIONS = (
-    "Runs VBA in the user's own Word, Excel or PowerPoint on a Mac. Show the user the code before its first run on "
-    "a real file. Word and PowerPoint change the open file (in Word, wrap edits in Application.UndoRecord); Excel "
-    "works on a copy because it cannot undo macros. Unload when done. A dialog is reported, never clicked. "
-    "Call help for the workflow and limits."
+    "Runs VBA in the user's own Word, Excel or PowerPoint on a Mac, and changes their macro files. Show the user the "
+    "code before its first run on a real file. Word and PowerPoint change the open file; in Word each run is one undo "
+    "step. Excel works on a copy because it cannot undo macros, unless in_place. Unload when done. "
+    "Before apply, remove, restore or prune: run it with dry_run, show the user the result, and wait for their OK. "
+    "They quit the app themselves. A dialog is reported, never clicked. Call help for the workflow and limits."
 )
 
 HELP = """\
-Here list, pull, load, run, exec, unload and status are tools of the same names.
-Code is passed as text, not as a file. There is no install, --in-place or --loader: give the user the edited
-code as a .bas file and the install command to run. The rest is the command line help:
+Here the commands are tools of the same names, and an option such as --in-place is in_place.
+Code is text both ways, not a file, so extract has no -o. The rest is the command line help:
 
 """ + cli.HELP
 
 # name: (description, properties, required, read-only, call)
 TOOLS = {
-    "help": ("Workflow for fixing a macro, what install does, and the limits. Read this first.",
+    "help": ("Workflow for fixing a macro, what apply does, and the limits. Read this first.",
              {}, [], True, lambda h, a: HELP),
     "status": ("Whether the app runs, the dev add-in is loaded, or a dialog is open.",
                {"app": APP}, ["app"], True, lambda h, a: core.status(h)),
     "list": ("Macros in the user's macro file.",
              {"app": APP, "file": FILE}, ["app"], True, lambda h, a: core.list_macros(h, a.get("file"))),
-    "pull": ("Source of macros with the procedures they use.",
-             {"app": APP, "names": {"type": "array", "items": TEXT, "minItems": 1}, "file": FILE},
-             ["app", "names"], True, lambda h, a: core.pull(h, a["names"], a.get("file"))),
+    "extract": ("Source of macros with the procedures they use.",
+                {"app": APP, "names": NAMES, "file": FILE},
+                ["app", "names"], True, lambda h, a: core.extract(h, a["names"], a.get("file"))),
     "load": ("Load code into the running app as a dev add-in, replacing what was loaded.",
              {"app": APP, "code": CODE}, ["app", "code"], False, lambda h, a: core.load(h, a["code"])),
-    "run": ("Run a macro of the loaded code on one file.",
+    "run": ("Run a macro of the code last given to load, on one file; the code stays loaded. New code: load or exec.",
             {"app": APP, **WHERE}, ["app", "macro"], False,
             lambda h, a: core.run(h, a["macro"], a.get("args", []), **where(a))),
-    "exec": ("Load code, run a macro on one file, unload.",
+    "exec": ("Run a macro of the code given here on one file, in one step: load, run, unload. "
+             "Replaces what was loaded.",
              {"app": APP, "code": CODE, **WHERE}, ["app", "code", "macro"], False,
              lambda h, a: core.execute(h, a["code"], a["macro"], a.get("args", []), **where(a))),
     "unload": ("Remove the dev add-in.",
-               {"app": APP}, ["app"], False, lambda h, a: core.unload(h)),
+               {"app": APP, "loader": {"type": "boolean", "description": "Excel, closed: also remove the loader add-in"}},
+               ["app"], False, lambda h, a: core.unload(h, a.get("loader", False))),
+    "apply": ("Replace or add macros in the user's macro file. The app must be closed. Backs up first.",
+              {"app": APP, "code": CODE, "file": FILE, "module": MODULE, "dry_run": DRY_RUN}, ["app", "code"], False,
+              lambda h, a: core.apply(h, a["code"], a.get("file"), a.get("module"), a.get("dry_run", False))),
+    "remove": ("Delete macros from the user's macro file. The app must be closed. Backs up first.",
+               {"app": APP, "names": NAMES, "file": FILE, "module": MODULE, "dry_run": DRY_RUN}, ["app", "names"], False,
+               lambda h, a: core.remove(h, a["names"], a.get("file"), a.get("module"), a.get("dry_run", False))),
+    "restore": ("List the backups of the user's macro file, or put one back as the whole file. "
+                "The app must be closed to put one back. Backs up first.",
+                {"app": APP, "backup": {"type": "string", "description": "Name from the list; leave out to list"},
+                 "file": FILE, "dry_run": DRY_RUN}, ["app"], False,
+                lambda h, a: core.restore(h, a.get("backup"), a.get("file"), a.get("dry_run", False))),
+    "prune": ("Permanently delete this tool's old backups and Excel copies, except the newest backup of each file name "
+              "and copies that are open. Macros are not touched.",
+              {"days": {"type": "integer", "minimum": 0, "maximum": 36500,
+                        "description": "Delete only what is at least this old; default 30"}, "dry_run": DRY_RUN},
+              [], False, lambda h, a: core.prune(a.get("days", 30), a.get("dry_run", False))),
 }
 KINDS = {"string": str, "array": list, "boolean": bool, "integer": int}
 
 
 def where(a):
-    return {"doc": a.get("doc"), "new": a.get("new", False), "timeout": a.get("timeout", 60)}
+    return {"doc": a.get("doc"), "new": a.get("new", False), "timeout": a.get("timeout", 60),
+            "track": a.get("track"), "in_place": a.get("in_place", False)}
 
 
 def check(args, properties, required):
@@ -75,6 +99,8 @@ def check(args, properties, required):
             raise VBAError(f"unknown argument: {key}")
         if not isinstance(value, KINDS[rule["type"]]) or (rule["type"] == "integer" and isinstance(value, bool)):
             raise VBAError(f"{key}: expected {rule['type']}")
+        if value not in rule.get("enum", [value]) and key != "app":     # get_host knows short names too
+            raise VBAError(f"{key}: {' or '.join(rule['enum'])}")
         if rule["type"] == "array" and not all(isinstance(v, str) for v in value):
             raise VBAError(f"{key}: expected strings")
         if rule["type"] == "array" and len(value) < rule.get("minItems", 0):

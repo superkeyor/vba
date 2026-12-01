@@ -4,19 +4,19 @@ Read, change, debug and install VBA for Word, Excel and PowerPoint, from the com
 
 - Reads and writes the macros inside Office files with [pyOpenVBA](https://pypi.org/project/pyopenvba/). No Office needed.
 - On a Mac, loads changed code into the running app without a restart and runs it on one file.
-- Installs finished code in your macro file: backed up, checked, and only while the app is closed.
+- Adds, replaces and removes macros in your macro file: backed up, checked, and only while the app is closed.
 
 ## What works where
 
 | | Mac | Windows | Linux |
 |---|---|---|---|
-| `list`, `pull`, `install` | Yes | Yes, but not yet tried on a real PC | Same, with `--file` |
+| `list`, `extract`, `apply`, `remove`, `restore`, `prune` | Yes | Yes, but not yet tried on a real PC | Same, with `--file` |
 | `load`, `run`, `exec`, `unload`, `status` | Yes | No | No |
 | Default macro files | Found | Looked for in `%APPDATA%\Microsoft` | None |
-| `mcp` | All tools | `help`, `list`, `pull` | `help`, `list`, `pull` |
+| `mcp` | All commands | Same commands as above | Same commands as above |
 
 Live control uses AppleScript, so it is Mac only; see [To do](#to-do) for Windows.
-Until then, on Windows: test a change in the VBA editor, then `install` it with the app closed.
+Until then, on Windows: test a change in the VBA editor, then `apply` it with the app closed.
 
 ## Run
 
@@ -37,7 +37,10 @@ uvx --from /path/to/vba vba --help    # from a checkout
 ```
 
 The server runs VBA in your open Office apps, so a client can do whatever VBA can.
-It has no `install`, and an Excel file given as `doc` is copied first; other files the code opens are not.
+It mirrors the command line, so it can also change your macro files (`apply`, `remove`, `restore`) and permanently
+delete backups (`prune`). Code is text both ways, so `extract` has no `-o`.
+Have the client ask before it calls anything but `help`, `status`, `list` and `extract`.
+An Excel file given as `doc` is copied first, unless `in_place`; other files the code opens are not.
 
 ## How live loading works
 
@@ -48,12 +51,14 @@ It has no `install`, and an Excel file given as `doc` is copied first; other fil
 | PowerPoint | `VBADev.ppam` in the Add-Ins folder | AppleScript `register add in` |
 
 An app reads an add-in only when it loads it, so each update is unload, replace, load.
-`run` and `exec` add a caller to the code that checks the target file, catches errors and returns a function's value.
+`exec` reads the code, loads it, runs one macro and unloads. `run` uses the code of the last `load`, not later edits
+to the file, and leaves it loaded.
+Both add a caller to the code that checks the target file, catches errors and returns a function's value.
 
 ### Where the files go
 
 `OFFICE` is `~/Library/Group Containers/UBF8T346G9.Office`, and `CONTENT` is `OFFICE/User Content.localized`.
-`HOME` is the data folder in note 7 of `vba --help`.
+`HOME` is the data folder in note 9 of `vba --help`.
 
 | File | Location | Removed |
 |---|---|---|
@@ -63,8 +68,8 @@ An app reads an add-in only when it loads it, so each update is unload, replace,
 | Excel loader | `CONTENT/Startup.localized/Excel/VBALoader.xlam` | By `vba excel unload --loader`, with Excel closed |
 | Loaded code | `HOME/dev/APP.bas` | By `unload`, or at the end of `exec` |
 | Macro result | `OFFICE/vba_result.txt` | After each run |
-| Excel copies of `--doc` | `HOME/copies/NAME-TIME.xlsx` | Never |
-| `install` backups | `HOME/backups/NAME-TIME.EXT` | Never |
+| Excel copies of `--doc` | `HOME/copies/NAME-TIME.xlsx` | By `vba prune`, except open ones |
+| Backups by `apply`, `remove` and `restore` | `HOME/backups/NAME-TIME.EXT` | By `vba prune`, except the newest of each name |
 | Files being read or built | System temp folder | When the step ends |
 
 `--new` opens an unsaved file. If `exec` stops on a dialog or a timeout, the add-in stays until `unload`.
@@ -75,7 +80,8 @@ After the app restarts, Word and Excel load an add-in that was not unloaded; Pow
 - The tool's own add-ins loaded without an Enable Macros prompt in Word, Excel and PowerPoint on one Mac,
   with macros set to "disable with warning" (vba 0.1.2, December 2026). A Mac's very first use is not tested.
   Excel would prompt for an ordinary open, so the loader uses `AddIns`.
-- A document that can hold macros (such as `.docm`, `.xlsm`, `.xlsb`, `.pptm`, or the older `.doc`, `.xls` and `.ppt`) may prompt when opened.
+- A document that can hold macros (such as `.docm`, `.xlsm`, `.xlsb`, `.pptm`, or the older `.doc`, `.xls` and `.ppt`)
+  may prompt when opened.
   The tool does not open it: open it yourself first. For Excel also use `--in-place`, or save it as `.xlsx`.
 - macOS asks to allow Accessibility (to see dialogs) and Automation (to control the app) for the terminal or
   MCP client. Office may ask for access to other files that a macro opens.
@@ -84,10 +90,16 @@ After the app restarts, Word and Excel load an add-in that was not unloaded; Pow
 
 - Code that does not compile, or a `MsgBox`, opens a dialog that you must answer.
   Until then the tool sends the app nothing, because Excel quits on a command sent during a dialog.
+  Some code that does not compile opens none, and the run fails with "the macro did not report back".
 - An endless loop blocks the app.
-- Excel: `load` needs an open workbook; a hidden one such as PERSONAL.XLSB does not count. `run` and `exec` open theirs first.
+- Excel: `load` needs an open workbook; a hidden one such as PERSONAL.XLSB does not count.
+  `run` and `exec` open theirs first.
 - A macro acts on the active file. The target is checked just before it runs.
-- Undo: Word and PowerPoint only. Files a macro writes or deletes cannot be undone.
+- `--track on` or `off` is Word only. Without it the document keeps its own setting.
+  Word does not mark every change (some formatting and objects).
+  The setting is put back after the run or an error, but not if you stop the macro from a dialog.
+- Undo of what a macro did: in Word each run is one step. In PowerPoint it may be several. Excel has none.
+  Files a macro writes or deletes cannot be undone.
 - No breakpoints or stepping; use the VBA editor for those.
 
 ## To do
@@ -98,7 +110,8 @@ After the app restarts, Word and Excel load an add-in that was not unloaded; Pow
     - Calling COM from PowerShell would keep pyOpenVBA the only dependency; pywin32 would add one.
     - Check what macro prompts appear under COM without changing security settings, and find another way to
       see dialogs than the Mac's Accessibility.
-- Windows and Linux: try `list`, `pull` and `install` on real machines.
+- PowerPoint: make a run one undo step.
+- Windows and Linux: try `list`, `extract`, `apply`, `remove`, `restore` and `prune` on real machines.
 
 ## Test
 

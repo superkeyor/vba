@@ -51,6 +51,30 @@ def test_runner():
         mac.runner(WORD, CODE, "Nope", [], "Document1", "n1")
 
 
+def test_runner_keeps_braces_in_arguments():
+    assert 'Go "{result} {active}", "{x}"' in mac.runner(WORD, CODE, "Go", ["{result} {active}", "{x}"], "Document1", "n1")
+
+
+def test_one_undo_step():
+    for app, sign in (("word", "StartCustomRecord \"VBA Name\""), ("powerpoint", None), ("excel", None)):
+        text = mac.runner(files.HOSTS[app], CODE, "Name", [], "Document1", "n1")
+        assert "{" not in text and (sign in text if sign else "Undo" not in text)
+    text = mac.runner(WORD, CODE, "Name", [], "Document1", "n1")
+    assert text.index("vbaDevLevel = ") < text.index("vbaDevOut = Name()") and text.count(mac.UNDO["word"][1]) == 2
+    assert source.procedures(text)
+
+
+def test_track():
+    text = mac.runner(WORD, CODE, "Name", [], "Document1", "n1", "on")
+    assert "TrackRevisions = False" in mac.runner(WORD, CODE, "Name", [], "Document1", "n1", "off")
+    assert text.index("TrackRevisions = True") < text.index("vbaDevOut = Name()") and text.count(mac.UNTRACK) == 2
+    assert "TrackRevisions = True" not in mac.runner(WORD, CODE, "Name", [], "Document1", "n1")
+    with pytest.raises(VBAError, match="--track is for word"):
+        core.run_code(files.HOSTS["excel"], CODE, "Name", new=True, track="on")
+    with pytest.raises(VBAError, match="1 to 600"):
+        core.run_code(WORD, CODE, "Name", new=True, timeout=0)
+
+
 def test_dev_code_is_checked(monkeypatch, tmp_path):
     monkeypatch.setenv("VBA_WORD_FILE", str(tmp_path / "none.dotm"))
     for bad in ("Sub AutoOpen()\nEnd Sub", "Sub VBADevRun()\nEnd Sub", "' empty"):
@@ -144,11 +168,11 @@ def test_excel_gets_its_loader_before_it_starts(monkeypatch):
     assert done == ["loader", "target"]
 
 
-@pytest.mark.parametrize("argv", [[], ["-h"], ["--help"], ["word", "exec", "--help"]])
+@pytest.mark.parametrize("argv", [[], ["-h"], ["--help"], ["word", "exec", "--help"], ["help"], ["word", "help"]])
 def test_help(argv, capsys):
     assert cli.main(argv) == 0
     out = capsys.readouterr().out
-    assert out == cli.HELP and all(f"vba APP {a}" in out for a in ("list", "pull", "load", "run", "exec", "unload", "install", "status"))
+    assert out == cli.HELP and all(f"vba APP {a}" in out for a in ("list", "extract", "load", "run", "exec", "unload", "apply", "remove", "restore", "status"))
 
 
 @pytest.mark.parametrize("argv", [["word"], ["word", "nope"], ["nope", "list"], ["word", "run"], ["ppt", "list"]])
@@ -178,18 +202,29 @@ def test_mcp_help():
 
 def test_mcp_tools():
     tools = {t["name"]: t for t in ask("tools/list")["result"]["tools"]}
-    assert "install" not in tools and "in_place" not in json.dumps(tools)
+    # MCP mirrors the command line
+    actions = next(a for a in cli.parser()._actions if a.dest == "action").choices
+    assert set(tools) == {*actions, "prune", "help"}
+    for name, sub in actions.items():
+        options = {a.dest for a in sub._actions} - {"help", "out"}     # code is text both ways
+        assert set(tools[name]["inputSchema"]["properties"]) == options | {"app"}, name
+    assert set(tools["prune"]["inputSchema"]["properties"]) == {"days", "dry_run"}
     assert tools["list"]["annotations"]["readOnlyHint"] and not tools["exec"]["annotations"]["readOnlyHint"]
-    assert ask("tools/call", {"name": "install", "arguments": {}})["error"]["code"] == -32602
+    assert ask("tools/call", {"name": "nope", "arguments": {}})["error"]["code"] == -32602
 
 
 @pytest.mark.parametrize("name, args, message", [
     ("list", {}, "missing: app"),
     ("list", {"app": "nope"}, "unknown app"),
     ("list", {"app": "word", "x": 1}, "unknown argument"),
-    ("pull", {"app": "word", "names": []}, "empty"),
-    ("pull", {"app": "word", "names": [1]}, "expected strings"),
-    ("exec", {"app": "excel", "code": "", "macro": "a", "in_place": True}, "unknown argument"),
+    ("extract", {"app": "word", "names": []}, "empty"),
+    ("extract", {"app": "word", "names": [1]}, "expected strings"),
+    ("apply", {"app": "word"}, "missing: code"),
+    ("remove", {"app": "word", "names": []}, "empty"),
+    ("restore", {"app": "word", "dry_run": "yes"}, "expected boolean"),
+    ("exec", {"app": "word", "code": CODE, "macro": "Go", "track": "maybe"}, "on or off"),
+    ("prune", {"days": -1}, "0 to 36500"),
+    ("unload", {"app": "word", "loader": True}, "--loader is for excel"),
     ("exec", {"app": "word", "code": CODE, "macro": "Go", "timeout": 0}, "1 to 600"),
 ])
 def test_mcp_refuses(name, args, message):

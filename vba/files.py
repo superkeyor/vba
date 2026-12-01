@@ -1,6 +1,7 @@
 """Office files on disk, through pyOpenVBA. No Office needed, any platform."""
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -13,6 +14,10 @@ from pathlib import Path
 from pyopenvba import ExcelFile, PowerPointFile, WordFile
 
 from . import VBAError, source
+
+
+STAMP = "%Y%m%d-%H%M%S-%f"
+STAMPED = re.compile(r"(?P<stem>.+)-(?P<stamp>\d{8}-\d{6}-\d{6})(?P<suffix>\.\w+)")
 
 
 @dataclass(frozen=True)
@@ -73,7 +78,7 @@ def running(host):
 
 
 def stamp():
-    return datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    return datetime.now().strftime(STAMP)
 
 
 def retype(src, dst, old, new):
@@ -114,10 +119,14 @@ class Project:
         self.original = tmp / ("original" + self.path.suffix)
         shutil.copyfile(self.path, self.original)
         self.work = self.original
-        if self.path.suffix.lower() == host.extra:
-            self.work = tmp / ("work" + host.created)
-            retype(self.original, self.work, host.retype[1], host.retype[0])
-        self.file = host.library(self.work)
+        try:
+            if self.path.suffix.lower() == host.extra:
+                self.work = tmp / ("work" + host.created)
+                retype(self.original, self.work, host.retype[1], host.retype[0])
+            self.file = host.library(self.work)
+        except Exception as e:      # whatever a damaged file makes the library raise
+            self._tmp.cleanup()
+            raise VBAError(f"{self.path.name} cannot be read: {e}") from None
 
     def __enter__(self):
         return self
@@ -184,6 +193,22 @@ def backup(path):
     if copy.read_bytes() != path.read_bytes():
         raise VBAError(f"the backup {copy} does not match")
     return copy
+
+
+def stamped(folder):
+    """(path, original name, time) of the files that this tool put in a folder of its own, newest first."""
+    found = []
+    for path in (home() / folder).glob("*"):
+        m = STAMPED.fullmatch(path.name)
+        if not m or path.name.startswith("~$") or path.is_symlink() or not path.is_file():
+            continue
+        try:
+            # from the name: a copy keeps the modification time of its original
+            when = datetime.strptime(m["stamp"], STAMP)
+        except ValueError:
+            continue
+        found.append((path, m["stem"] + m["suffix"], when))
+    return sorted(found, key=lambda f: f[2], reverse=True)
 
 
 def replace(path, new):

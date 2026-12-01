@@ -135,22 +135,49 @@ def extract(text, wanted):
     return "\n\n".join(parts) + "\n"
 
 
-def merge(target, new):
-    """target with the procedures of new replaced or appended: (text, replaced, added).
-
-    Only those lines change. Declarations that target lacks are added above its first procedure,
-    unless that would redefine a name or needs judgement (Type, Enum, #If, Option).
-    """
-    text = target.replace("\r\n", "\n").replace("\r", "\n")
-    # Attribute lines stay in place, so indexes refer to the part below them
-    lines = text.split("\n")
+def split_module(text):
+    """(hidden lines at the top, the other lines). Attribute lines stay in place, so indexes refer to the part below them."""
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     head = 0
     while head < len(lines) and lines[head].startswith("Attribute VB_"):
         head += 1
     attributes, body = lines[:head], lines[head:]
     if any(re.match(r"^Attribute VB_\w+ = ", line) for line in body):
         raise VBAError("Attribute lines inside the module are not supported")
+    return attributes, body
 
+
+def above_comments(body, start):
+    """The index where the comments that belong to the procedure at start begin."""
+    while start > 0 and body[start - 1].lstrip().startswith("'"):
+        start -= 1
+    return start
+
+
+def remove(target, wanted):
+    """(target without the wanted procedures and the comments right above them, names removed)"""
+    attributes, body = split_module(target)
+    wanted = {w.lower(): w for w in wanted}
+    gone = [p for p in procedures("\n".join(body)) if p.name.lower() in wanted]
+    missing = [w for key, w in wanted.items() if key not in {p.name.lower() for p in gone}]
+    if missing:
+        raise VBAError(f"not found: {', '.join(missing)}")
+    for p in reversed(gone):
+        start = above_comments(body, p.start)
+        del body[start:p.end]
+        # one blank line stays between the neighbors
+        while start < len(body) and not body[start].strip() and (start == 0 or not body[start - 1].strip()):
+            del body[start]
+    return "\n".join(attributes + body), list(dict.fromkeys(p.name for p in gone))
+
+
+def merge(target, new):
+    """target with the procedures of new replaced or appended: (text, replaced, added).
+
+    Only those lines change. Declarations that target lacks are added above its first procedure,
+    unless that would redefine a name or needs judgement (Type, Enum, #If, Option).
+    """
+    attributes, body = split_module(target)
     new_procs = procedures(new)
     if not new_procs:
         raise VBAError("the source has no procedure")
@@ -181,10 +208,7 @@ def merge(target, new):
         else:
             added.append(p)
     if extra:
-        first = min((p.start for p in old.values()), default=len(body))
-        # above the comments that belong to the first procedure
-        while first > 0 and body[first - 1].lstrip().startswith("'"):
-            first -= 1
+        first = above_comments(body, min((p.start for p in old.values()), default=len(body)))
         body[first:first] = extra + [""]
     for p in added:
         while body and not body[-1].strip():
