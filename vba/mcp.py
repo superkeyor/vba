@@ -29,7 +29,7 @@ CODE = {"type": "string", "description": "VBA source of a standard module"}
 
 INSTRUCTIONS = (
     "Runs VBA in the user's own Word, Excel or PowerPoint on a Mac, and changes their macro files. Show the user the "
-    "code before its first run on a real file. Word and PowerPoint change the open file; in Word each run is one undo "
+    "code before its first run on a real file. Word and PowerPoint change the open file, and each run is one undo "
     "step. Excel works on a copy because it cannot undo macros, unless in_place. Unload when done. "
     "Before apply, remove, restore or prune: run it with dry_run, show the user the result, and wait for their OK. "
     "They quit the app themselves. A dialog is reported, never clicked. Call help for the workflow and limits."

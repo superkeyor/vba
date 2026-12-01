@@ -64,7 +64,7 @@ Notes:
        VBA_WORD_FILE and VBA_EXCEL_FILE replace the other defaults.
     3. A .pptm with a .ppam beside it: apply and remove change both; restore puts back one file at a time.
     4. Excel cannot undo a macro, so run and exec work on a copy of --doc. Word and PowerPoint use the file itself.
-       In Word each run is one undo step, also after an error or with --track.
+       In Word and PowerPoint each run is one undo step, also after an error.
        Opening a file that can hold macros (.docm, .xlsm, .xls, .pptm and so on) may prompt, so open it yourself first.
        In Excel also use --in-place, or save it as .xlsx.
     5. run or exec: exec reads CODE.bas every time, so use it to edit and test. run does not read the file again:

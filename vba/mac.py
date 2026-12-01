@@ -141,7 +141,7 @@ End Sub
 # before and after the macro: one undo step in Word, and Track Changes as asked, then as it was, also after an error
 UNDO = {
     "word": ("vbaDevLevel = VBADevUndoStart()", "VBADevUndoEnd vbaDevLevel"),
-    "powerpoint": ("", ""),     # StartNewUndoEntry did not compile on a Mac
+    "powerpoint": ("", ""),     # makes a run one step by itself; has no StartNewUndoEntry on a Mac
     "excel": ("", ""),          # cannot undo a macro
 }
 UNDO_CODE = {

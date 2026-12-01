@@ -98,7 +98,7 @@ After the app restarts, Word and Excel load an add-in that was not unloaded; Pow
 - `--track on` or `off` is Word only. Without it the document keeps its own setting.
   Word does not mark every change (some formatting and objects).
   The setting is put back after the run or an error, but not if you stop the macro from a dialog.
-- Undo of what a macro did: in Word each run is one step. In PowerPoint it may be several. Excel has none.
+- Undo of what a macro did: in Word and PowerPoint each run is one step. Excel has none.
   Files a macro writes or deletes cannot be undone.
 - No breakpoints or stepping; use the VBA editor for those.
 
@@ -110,7 +110,6 @@ After the app restarts, Word and Excel load an add-in that was not unloaded; Pow
     - Calling COM from PowerShell would keep pyOpenVBA the only dependency; pywin32 would add one.
     - Check what macro prompts appear under COM without changing security settings, and find another way to
       see dialogs than the Mac's Accessibility.
-- PowerPoint: make a run one undo step.
 - Windows and Linux: try `list`, `extract`, `apply`, `remove`, `restore` and `prune` on real machines.
 
 ## Test
