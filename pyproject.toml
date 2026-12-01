@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "vba"
-version = "0.1.2"
+version = "0.1.3"
 description = "Read, change, debug and install VBA for Word, Excel and PowerPoint, as a command line and an MCP server"
 readme = "README.md"
 requires-python = ">=3.11"
