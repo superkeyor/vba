@@ -1,0 +1,27 @@
+[build-system]
+requires = ["uv_build>=0.13.1,<0.14"]
+build-backend = "uv_build"
+
+[project]
+name = "vba"
+version = "0.1.0"
+description = "Read, change, debug and install VBA for Word, Excel and PowerPoint, as a command line and an MCP server"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    # exact: a release that reads or writes VBA differently must not arrive by itself
+    "pyopenvba==6.6.0",
+]
+
+[project.scripts]
+vba = "vba.cli:main"
+
+[tool.uv.build-backend]
+module-root = ""
+module-name = "vba"
+source-include = ["tests/**"]
+source-exclude = [".DS_Store"]
+
+[tool.uv]
+# otherwise uvx keeps running its cached build after the code changes
+cache-keys = [{ file = "pyproject.toml" }, { file = "README.md" }, { file = "vba/**/*.py" }]

@@ -1,0 +1,217 @@
+"""The actions behind both the command line and the MCP server."""
+
+import difflib
+import os
+import re
+import shutil
+from pathlib import Path
+
+from . import Busy, VBAError, files, mac, source
+
+
+def get_host(name):
+    key = name.lower()
+    key = {"ppt": "powerpoint", "xl": "excel"}.get(key, key)
+    if key not in files.HOSTS:
+        raise VBAError(f"unknown app {name}; use word, excel or powerpoint")
+    return files.HOSTS[key]
+
+
+def macro_file(host, given=None):
+    """The file that holds the user's own macros."""
+    path = given or os.environ.get(f"VBA_{host.key.upper()}_FILE")
+    if not path and host.key == "word":
+        path = mac.CONTENT / "Templates.localized/Normal.dotm"
+    if not path and host.key == "excel":
+        path = mac.CONTENT / "Startup.localized/Excel/PERSONAL.XLSB"
+    if not path:
+        raise VBAError(f"name the macro file with --file or VBA_{host.key.upper()}_FILE")
+    return files.check(host, path)
+
+
+def read_code(path):
+    """A .bas file: UTF-8, or the Mac encoding that the VBA editor exports."""
+    path = Path(path).expanduser()
+    if not path.is_file():
+        raise VBAError(f"no such file: {path}")
+    data = path.read_bytes()
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return data.decode("mac_roman")
+
+
+def dev_source(host):
+    return files.home() / "dev" / f"{host.key}.bas"
+
+
+def list_macros(host, file=None):
+    path = macro_file(host, file)
+    with files.Project(host, path) as p:
+        return {"file": str(path), "modules": {
+            m: [{"name": x.name, "kind": x.kind, "private": x.private} for x in ps]
+            for m, ps in p.procedures().items()}}
+
+
+def pull(host, names, file=None):
+    path = macro_file(host, file)
+    with files.Project(host, path) as p:
+        module = None
+        for m, ps in p.procedures().items():
+            if names[0].lower() in {x.name.lower() for x in ps}:
+                module = m
+                break
+        if module is None:
+            raise VBAError(f"{names[0]} is not in {path.name}")
+        return source.extract(p.modules()[module], names)
+
+
+def check_dev(host, code, file=None):
+    """Refuse what would run by itself; warn about what may behave differently in an add-in."""
+    code = source.normalize(code)
+    procs = source.procedures(code)
+    if not procs:
+        raise VBAError("the code has no procedure")
+    auto = [p.name for p in procs if source.AUTO.match(p.name)]
+    if auto:
+        raise VBAError(f"{host.app} could run {', '.join(auto)} by itself: rename or leave out")
+    reserved = [p.name for p in procs if p.name.lower().startswith("vbadev")]
+    if reserved:
+        raise VBAError(f"names starting with VBADev are used by this tool: {', '.join(reserved)}")
+    warnings = []
+    plain = "\n".join(source.without_comment(line) for line in code.split("\n"))
+    for word in ("ThisDocument", "ThisWorkbook", "Me"):
+        if re.search(rf"(?<![\w.]){word}\b", plain, re.I):
+            warnings.append(f"{word} means the add-in here, not the file the code came from")
+    try:
+        with files.Project(host, macro_file(host, file)) as p:
+            theirs = {x.name.lower() for ps in p.procedures().values() for x in ps if not x.private}
+    except VBAError:
+        theirs = set()
+    same = [p.name for p in procs if not p.private and p.name.lower() in theirs]
+    if same:
+        warnings.append(f"also in your macro file: {', '.join(same)}; run and exec use the code given here, "
+                        "but a button or shortcut may run either while the add-in is loaded")
+    return warnings
+
+
+def load(host, code):
+    warnings = check_dev(host, code)
+    path = mac.load(host, source.normalize(code))
+    keep = dev_source(host)
+    keep.parent.mkdir(parents=True, exist_ok=True)
+    keep.write_text(source.normalize(code), encoding="utf-8")
+    return {"loaded": str(path), "warnings": warnings}
+
+
+def target(host, doc=None, new=False, in_place=False):
+    """(full name of the active target, the path used, whether it is a copy)"""
+    if new == bool(doc):
+        raise VBAError("say what to run on: --doc PATH or --new")
+    mac.start(host)
+    if new:
+        return mac.new_target(host), None, False
+    path = Path(doc).expanduser().resolve()
+    if not path.is_file():
+        raise VBAError(f"no such file: {path}")
+    copied = host.key == "excel" and not in_place
+    if copied:
+        folder = files.home() / "copies"
+        folder.mkdir(parents=True, exist_ok=True)
+        copy = folder / f"{path.stem}-{files.stamp()}{path.suffix}"
+        shutil.copy2(path, copy)
+        path = copy
+    return mac.open_target(host, path), path, copied
+
+
+def run_code(host, code, macro, args=(), doc=None, new=False, in_place=False, timeout=60):
+    warnings = check_dev(host, code)
+    # fail on a wrong macro name before anything opens
+    mac.runner(host, code, macro, args, "", "")
+    if host.key == "excel":
+        # before the target, which would start Excel without it
+        mac.ensure_loader(host)
+    name, path, copied = target(host, doc, new, in_place)
+    result = mac.run(host, source.normalize(code), macro, list(args), name, timeout)
+    return {"result": result, "target": str(path or name), "copy": copied, "warnings": warnings}
+
+
+def run(host, macro, args=(), **where):
+    keep = dev_source(host)
+    if not keep.is_file():
+        raise VBAError("nothing is loaded: use load first, or exec")
+    return run_code(host, keep.read_text(encoding="utf-8"), macro, args, **where)
+
+
+def execute(host, code, macro, args=(), **where):
+    try:
+        answer = run_code(host, code, macro, args, **where)
+    except Busy as e:
+        raise Busy(f"{e}\nThe add-in is still loaded: once {host.app} is free, run unload.") from None
+    except BaseException as e:
+        try:
+            unload(host)
+        except VBAError as u:
+            raise VBAError(f"{e}\nand the add-in could not be unloaded: {u}") from None
+        raise
+    unload(host)
+    return answer
+
+
+def unload(host):
+    had = mac.unload(host)
+    dev_source(host).unlink(missing_ok=True)
+    return {"unloaded": had}
+
+
+def status(host):
+    on = mac.running(host)
+    shown = mac.dialogs(host) if on else ""
+    answer = {"app": host.app, "running": on, "loaded": "unknown" if shown else mac.is_loaded(host),
+              "dev_file": mac.dev_path(host).exists(), "dialog": shown}
+    if host.key == "excel":
+        answer["loader"] = mac.LOADER.exists()
+    return answer
+
+
+def install(host, code, file=None, module=None, dry_run=False):
+    """Put procedures in the user's macro file: backed up, checked, and only with the app closed."""
+    path = macro_file(host, file)
+    code = source.normalize(code)
+    targets = [path]
+    if path.suffix.lower() == ".ppam" and path.with_suffix(".pptm").exists():
+        raise VBAError(f"use --file {path.with_suffix('.pptm')}: it is the source, and the .ppam is updated with it")
+    if path.suffix.lower() == ".pptm" and path.with_suffix(".ppam").exists():
+        targets.append(path.with_suffix(".ppam"))
+    if not dry_run and mac.running(host):
+        raise VBAError(f"quit {host.app} first: it would not see the change, and could overwrite it")
+
+    projects = [files.Project(host, t) for t in targets]
+    try:
+        # everything is checked before anything is written
+        plans = []
+        names = [p.name for p in source.procedures(code)]
+        for p in projects:
+            where = p.module_for(names, module)
+            old = p.modules()[where].replace("\r\n", "\n")
+            text, replaced, added = source.merge(old, code)
+            diff = "".join(difflib.unified_diff(old.splitlines(True), text.splitlines(True),
+                                                f"{p.path.name}:{where}", f"{p.path.name}:{where} (new)", n=1))
+            plans.append({"project": p, "module": where, "replaced": replaced, "added": added, "diff": diff,
+                          "new": p.saved(where, text) if text != old else None})
+        answer = []
+        for plan in plans:
+            p = plan.pop("project")
+            new = plan.pop("new")
+            plan["file"] = str(p.path)
+            plan["changed"] = bool(new)
+            if new and not dry_run:
+                if p.path.read_bytes() != p.original.read_bytes():
+                    raise VBAError(f"{p.path.name} changed meanwhile; nothing more was written")
+                plan["backup"] = str(files.backup(p.path))
+                files.replace(p.path, new)
+            answer.append(plan)
+        return {"dry_run": dry_run, "files": answer}
+    finally:
+        for p in projects:
+            p.__exit__()
