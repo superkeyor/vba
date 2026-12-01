@@ -65,6 +65,10 @@ An app reads an add-in only when it loads it, so each update is unload, replace,
 PYTHONDONTWRITEBYTECODE=1 uv run --no-project --with-editable . --with pytest pytest -p no:cacheprovider
 ```
 
+## Publish
+
+`bash publish.sh --help`
+
 ## License
 
 AGPL-3.0-or-later

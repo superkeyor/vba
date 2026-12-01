@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# double-click to release: the script beside this app does the work
+exec bash "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/publish.sh" "$@"
