@@ -6,11 +6,23 @@ Read, change, debug and install VBA for Word, Excel and PowerPoint, from the com
 - On a Mac, loads changed code into the running app without a restart and runs it on one file.
 - Installs finished code in your macro file: backed up, checked, and only while the app is closed.
 
+## What works where
+
+| | Mac | Windows | Linux |
+|---|---|---|---|
+| `list`, `pull`, `install` | Yes | Yes, but not yet tried on a real PC | Same, with `--file` |
+| `load`, `run`, `exec`, `unload`, `status` | Yes | No | No |
+| Default macro files | Found | Looked for in `%APPDATA%\Microsoft` | None |
+| `mcp` | All tools | `vba_help`, `vba_list`, `vba_pull` | `vba_help`, `vba_list`, `vba_pull` |
+
+Live control uses AppleScript. Windows would need a version for COM, which is not written.
+Until then, on Windows: test a change in the VBA editor, then `install` it with the app closed.
+
 ## Run
 
 ```bash
-uvx --from /path/to/vba vba --help     # before publishing
-uvx vba --help                        # after publishing
+uvx vba --help                        # needs only uv
+uvx --from /path/to/vba vba --help    # from a checkout
 ```
 
 `vba --help` is the reference for commands, defaults and limits.
@@ -20,7 +32,7 @@ uvx vba --help                        # after publishing
 ```json
 {
     "command": "uvx",
-    "args": ["--from", "/full/path/to/vba", "vba", "mcp"]
+    "args": ["vba", "mcp"]
 }
 ```
 
@@ -52,3 +64,7 @@ An app reads an add-in only when it loads it, so each update is unload, replace,
 ```bash
 PYTHONDONTWRITEBYTECODE=1 uv run --no-project --with-editable . --with pytest pytest -p no:cacheprovider
 ```
+
+## License
+
+AGPL-3.0-or-later

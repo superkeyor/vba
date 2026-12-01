@@ -2,6 +2,8 @@
 
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
 import zipfile
 from dataclasses import dataclass
@@ -16,7 +18,8 @@ from . import VBAError, source
 @dataclass(frozen=True)
 class Host:
     key: str
-    app: str            # application and process name on the Mac
+    app: str            # application and process name on a Mac
+    exe: str            # process name on Windows
     library: type
     created: str        # extension that pyOpenVBA can create
     dev: str            # file name of the dev add-in
@@ -27,13 +30,13 @@ class Host:
 
 HOSTS = {
     "word": Host(
-        "word", "Microsoft Word", WordFile, ".docm", "VBADev.dotm", (".dotm", ".docm"),
+        "word", "Microsoft Word", "WINWORD.EXE", WordFile, ".docm", "VBADev.dotm", (".dotm", ".docm"),
         (b"application/vnd.ms-word.document.macroEnabled.main+xml",
          b"application/vnd.ms-word.template.macroEnabledTemplate.main+xml"),
     ),
-    "excel": Host("excel", "Microsoft Excel", ExcelFile, ".xlam", "VBADev.xlam", (".xlsb", ".xlsm", ".xlam")),
+    "excel": Host("excel", "Microsoft Excel", "EXCEL.EXE", ExcelFile, ".xlam", "VBADev.xlam", (".xlsb", ".xlsm", ".xlam")),
     "powerpoint": Host(
-        "powerpoint", "Microsoft PowerPoint", PowerPointFile, ".pptm", "VBADev.ppam", (".pptm", ".ppam"),
+        "powerpoint", "Microsoft PowerPoint", "POWERPNT.EXE", PowerPointFile, ".pptm", "VBADev.ppam", (".pptm", ".ppam"),
         (b"application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml",
          b"application/vnd.ms-powerpoint.addin.macroEnabled.main+xml"),
         ".ppam",
@@ -44,7 +47,29 @@ HOSTS = {
 def home():
     """Backups, working copies and the loaded dev source."""
     path = os.environ.get("VBA_HOME")
-    return Path(path).expanduser() if path else Path.home() / "Library/Application Support/vba"
+    if path:
+        return Path(path).expanduser()
+    if sys.platform == "darwin":
+        return Path.home() / "Library/Application Support/vba"
+    if sys.platform == "win32":
+        return Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local")) / "vba"
+    return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "vba"
+
+
+def running(host):
+    """Whether the app runs. Office runs on a Mac and on Windows only."""
+    if sys.platform == "darwin":
+        return subprocess.run(["pgrep", "-x", host.app], capture_output=True).returncode == 0
+    if sys.platform == "win32":
+        try:
+            done = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {host.exe}", "/NH"],
+                                  capture_output=True, text=True, errors="replace")
+        except OSError as e:
+            raise VBAError(f"cannot see whether {host.app} runs ({e})") from None
+        if done.returncode:
+            raise VBAError(f"cannot see whether {host.app} runs (tasklist failed)")
+        return host.exe.lower() in done.stdout.lower()
+    return False
 
 
 def stamp():

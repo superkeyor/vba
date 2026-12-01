@@ -41,7 +41,12 @@ Usage:
     -h, --help      Show this help
 
 Notes:
-    1. load, run, exec, unload work on a Mac only; list, pull, install work anywhere.
+    1. What works where:
+       Mac          everything
+       Windows      list, pull and install, not yet tried on a real Windows PC; no live commands (load, run, exec,
+                    unload, status). Test a change in the VBA editor, then install it. Normal.dotm and PERSONAL.XLSB
+                    are looked for in %APPDATA%\\Microsoft; use --file if yours is elsewhere.
+       Linux        list, pull and install, with --file; not yet tried either
     2. PowerPoint has no default macro file: use --file or VBA_POWERPOINT_FILE.
        VBA_WORD_FILE and VBA_EXCEL_FILE replace the other defaults.
     3. A .pptm with a .ppam beside it: install updates both.
@@ -49,18 +54,19 @@ Notes:
     5. Excel needs a restart the first time, for its loader add-in.
     6. install replaces the procedures in CODE.bas by name, adds those the file lacks, and leaves the rest alone.
        It never deletes one. It backs up, checks the result, then swaps the file in one step; undo is the backup.
-    7. Backups and copies: ~/Library/Application Support/vba (or VBA_HOME).
+    7. Backups and copies: ~/Library/Application Support/vba (Windows: %LOCALAPPDATA%\\vba; Linux:
+       ~/.local/share/vba), or VBA_HOME.
     8. A dialog is reported, never clicked, and nothing more is sent to the app until it is gone.
        Seeing it needs the Accessibility permission, so live actions do too.
 
 Example:
     Fix a macro you already have:
-        vba word list                                           # 1. find it
-        vba word pull Insert_FormattedTable -o box.bas          # 2. copy it out with its helpers
-        (edit box.bas)                                          # 3. keep the names; no renaming needed
-        vba word exec box.bas Insert_FormattedTable --doc t.docx    # 4. test, edit, repeat; or --new
-        vba word install box.bas --dry-run                      # 5. see the change
-        vba word install box.bas                                # 6. after quitting Word
+        vba word list                                             # 1. find it
+        vba word pull Insert_FormattedTable -o box.bas            # 2. copy it out with its helpers
+        (edit box.bas)                                            # 3. keep the names; no renaming needed
+        vba word exec box.bas Insert_FormattedTable --doc t.docx  # 4. test, edit, repeat; or --new (Mac)
+        vba word install box.bas --dry-run                        # 5. see the change
+        vba word install box.bas                                  # 6. after quitting Word
     A macro that uses the selection: select it in the file first, then exec.
 """
 
@@ -169,6 +175,9 @@ def main(argv=None):
     if not argv:
         print(HELP, end="")
         return 0
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):      # Windows may not print every character of the code otherwise
+            stream.reconfigure(encoding="utf-8")
     try:
         if argv == ["mcp"]:
             from . import mcp

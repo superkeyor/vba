@@ -15,6 +15,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from . import Busy, VBAError, files, source
+from .files import running
 
 GROUP = Path.home() / "Library/Group Containers/UBF8T346G9.Office"
 CONTENT = GROUP / "User Content.localized"
@@ -140,9 +141,12 @@ def decode(text):
     return units.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
 
 
-def osa(script, *args, timeout=30):
+def require_mac():
     if sys.platform != "darwin":
-        raise VBAError("live control works only on a Mac so far; list, pull and install work anywhere")
+        raise VBAError("load, run, exec, unload and status need a Mac so far; list, pull and install work here")
+
+
+def osa(script, *args, timeout=30):
     try:
         done = subprocess.run(["osascript", "-", *map(str, args)], input=script, text=True,
                               capture_output=True, timeout=timeout)
@@ -151,10 +155,6 @@ def osa(script, *args, timeout=30):
     if done.returncode:
         raise VBAError(re.sub(r"^\d+:\d+: execution error: ", "", done.stderr.strip()))
     return done.stdout.rstrip("\n")
-
-
-def running(host):
-    return subprocess.run(["pgrep", "-x", host.app], capture_output=True).returncode == 0
 
 
 def dialogs(host):
@@ -213,6 +213,7 @@ def tell(host, body, *args, timeout=30):
 
 
 def start(host):
+    require_mac()
     if not running(host):
         subprocess.run(["open", "-a", host.app], check=True)
         for _ in range(30):
@@ -246,6 +247,7 @@ def loader_code():
 
 def ensure_loader(host):
     """Excel loads add-ins without a prompt only from code in its startup folder."""
+    require_mac()
     if loader_code() != LOADER_CODE.strip():
         if running(host):
             raise VBAError("Excel needs a small loader add-in in its startup folder: quit Excel and run this again "
@@ -329,6 +331,7 @@ def remove(path):
 
 def unload(host):
     """Idempotent. Leaves nothing for the app to load at its next start, except the Excel loader."""
+    require_mac()
     if running(host) and (host.key != "excel" or is_loaded(host)):
         set_loaded(host, False)
         if host.key == "word":
@@ -339,6 +342,7 @@ end repeat''', ADDIN["word"])
 
 
 def remove_loader(host):
+    require_mac()
     if running(host):
         raise VBAError("quit Excel first")
     return remove(LOADER)

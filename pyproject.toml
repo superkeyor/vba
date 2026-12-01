@@ -8,10 +8,23 @@ version = "0.1.0"
 description = "Read, change, debug and install VBA for Word, Excel and PowerPoint, as a command line and an MCP server"
 readme = "README.md"
 requires-python = ">=3.11"
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE"]
+authors = [{name = "Keyor"}]
+keywords = ["vba", "macro", "word", "excel", "powerpoint", "office", "mcp"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Topic :: Office/Business :: Office Suites",
+    "Programming Language :: Python :: 3",
+]
 dependencies = [
     # exact: a release that reads or writes VBA differently must not arrive by itself
     "pyopenvba==6.6.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/superkeyor/vba"
 
 [project.scripts]
 vba = "vba.cli:main"

@@ -1,3 +1,6 @@
+import subprocess
+import sys
+
 import pytest
 
 from vba import VBAError, core, files
@@ -9,7 +12,7 @@ NEW = "Public Sub First()\n    Debug.Print 1\nEnd Sub\n"
 @pytest.fixture(autouse=True)
 def closed(monkeypatch, tmp_path):
     monkeypatch.setenv("VBA_HOME", str(tmp_path / "home"))
-    monkeypatch.setattr(core.mac, "running", lambda host: False)
+    monkeypatch.setattr(files, "running", lambda host: False)
 
 
 def make(app, folder):
@@ -50,7 +53,7 @@ def test_powerpoint_source_and_addin_stay_in_step(tmp_path):
 def test_install_refuses_while_the_app_runs(tmp_path, monkeypatch):
     host, path = make("word", tmp_path)
     before = path.read_bytes()
-    monkeypatch.setattr(core.mac, "running", lambda h: True)
+    monkeypatch.setattr(files, "running", lambda h: True)
     with pytest.raises(VBAError, match="quit Microsoft Word"):
         core.install(host, NEW, path)
     assert path.read_bytes() == before
@@ -70,3 +73,33 @@ def test_unsupported_characters_are_refused(tmp_path):
     with pytest.raises(Exception):
         core.install(host, 'Sub First()\n    MsgBox "你\U0001f600"\nEnd Sub\n', path)
     assert path.read_bytes() == before
+
+
+def test_windows_paths_and_process_check(tmp_path, monkeypatch):
+    monkeypatch.undo()
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    monkeypatch.delenv("VBA_HOME", raising=False)
+    assert core.default_file("word") == tmp_path / "Microsoft/Templates/Normal.dotm"
+    assert core.default_file("powerpoint") is None
+    assert files.home() == tmp_path / "local/vba"
+    for out, code, expected in (("WINWORD.EXE  1 Console", 0, True), ("INFO: No tasks", 0, False), ("", 1, None)):
+        answer = subprocess.CompletedProcess([], code, out, "")
+        monkeypatch.setattr(subprocess, "run", lambda *a, **k: answer)
+        if expected is None:
+            with pytest.raises(VBAError, match="cannot see"):
+                files.running(files.HOSTS["word"])
+        else:
+            assert files.running(files.HOSTS["word"]) == expected
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_live_is_refused_elsewhere(platform, monkeypatch):
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("ran something"))
+    for host in files.HOSTS.values():
+        for action in (lambda: core.load(host, CODE), lambda: core.unload(host), lambda: core.status(host),
+                       lambda: core.run_code(host, CODE, "First", new=True)):
+            with pytest.raises(VBAError, match="need a Mac"):
+                action()

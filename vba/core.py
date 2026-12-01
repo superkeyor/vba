@@ -4,6 +4,7 @@ import difflib
 import os
 import re
 import shutil
+import sys
 from pathlib import Path
 
 from . import Busy, VBAError, files, mac, source
@@ -17,13 +18,21 @@ def get_host(name):
     return files.HOSTS[key]
 
 
+def default_file(key):
+    if sys.platform == "darwin":
+        return {"word": mac.CONTENT / "Templates.localized/Normal.dotm",
+                "excel": mac.CONTENT / "Startup.localized/Excel/PERSONAL.XLSB"}.get(key)
+    if sys.platform == "win32" and os.environ.get("APPDATA"):
+        office = Path(os.environ["APPDATA"]) / "Microsoft"
+        return {"word": office / "Templates/Normal.dotm", "excel": office / "Excel/XLSTART/PERSONAL.XLSB"}.get(key)
+    return None
+
+
 def macro_file(host, given=None):
     """The file that holds the user's own macros."""
     path = given or os.environ.get(f"VBA_{host.key.upper()}_FILE")
-    if not path and host.key == "word":
-        path = mac.CONTENT / "Templates.localized/Normal.dotm"
-    if not path and host.key == "excel":
-        path = mac.CONTENT / "Startup.localized/Excel/PERSONAL.XLSB"
+    if not path:
+        path = default_file(host.key)
     if not path:
         raise VBAError(f"name the macro file with --file or VBA_{host.key.upper()}_FILE")
     return files.check(host, path)
@@ -165,6 +174,7 @@ def unload(host):
 
 
 def status(host):
+    mac.require_mac()
     on = mac.running(host)
     shown = mac.dialogs(host) if on else ""
     answer = {"app": host.app, "running": on, "loaded": "unknown" if shown else mac.is_loaded(host),
@@ -183,7 +193,7 @@ def install(host, code, file=None, module=None, dry_run=False):
         raise VBAError(f"use --file {path.with_suffix('.pptm')}: it is the source, and the .ppam is updated with it")
     if path.suffix.lower() == ".pptm" and path.with_suffix(".ppam").exists():
         targets.append(path.with_suffix(".ppam"))
-    if not dry_run and mac.running(host):
+    if not dry_run and files.running(host):
         raise VBAError(f"quit {host.app} first: it would not see the change, and could overwrite it")
 
     projects = [files.Project(host, t) for t in targets]
