@@ -312,6 +312,9 @@ return "no"''', name)
 def load(host, code):
     if host.key == "excel":
         ensure_loader(host)
+        # AddIns.Add fails without one (error 1004); a hidden workbook does not count
+        if not active(host):
+            raise VBAError("Excel has no open workbook, and needs one to load an add-in: open any workbook first")
     else:
         start(host)
     path = dev_path(host)
@@ -368,11 +371,12 @@ def posix(name):
 
 def active(host):
     try:
-        return posix(tell(host, f"return full name of {ACTIVE[host.key]}"))
+        name = tell(host, f"return full name of {ACTIVE[host.key]}")
     except Busy:
         raise
     except VBAError:        # no file is open
         return ""
+    return "" if name == "missing value" else posix(name)   # Excel says so instead
 
 
 def same_file(name, path):

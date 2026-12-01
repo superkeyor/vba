@@ -93,6 +93,17 @@ def test_excel_copy(tmp_path, monkeypatch, suffix, in_place, copied):
     assert (tmp_path / "home/copies").exists() is bool(copied)
 
 
+def test_excel_load_needs_a_workbook(monkeypatch):
+    sent = []
+    monkeypatch.setattr(mac, "ensure_loader", lambda h: None)
+    monkeypatch.setattr(mac, "tell", lambda h, body, *a, **k: sent.append(body) or "missing value")
+    monkeypatch.setattr(files, "build", lambda *a: pytest.fail("built"))
+    monkeypatch.setattr(mac, "set_loaded", lambda *a: pytest.fail("changed something"))
+    with pytest.raises(VBAError, match="open any workbook"):
+        mac.load(files.HOSTS["excel"], CODE)
+    assert sent == ["return full name of active workbook"]
+
+
 def test_exec_unloads_after_an_error(monkeypatch):
     done = []
     monkeypatch.setattr(core, "unload", lambda host: done.append(host))

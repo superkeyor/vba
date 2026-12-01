@@ -68,10 +68,12 @@ An app reads an add-in only when it loads it, so each update is unload, replace,
 | Files being read or built | System temp folder | When the step ends |
 
 `--new` opens an unsaved file. If `exec` stops on a dialog or a timeout, the add-in stays until `unload`.
+After the app restarts, Word and Excel load an add-in that was not unloaded; PowerPoint does not.
 
 ### Prompts
 
-- The tool's own add-ins should load without an Enable Macros prompt.
+- The tool's own add-ins loaded without an Enable Macros prompt in Word, Excel and PowerPoint on one Mac,
+  with macros set to "disable with warning" (vba 0.1.2, December 2026). A Mac's very first use is not tested.
   Excel would prompt for an ordinary open, so the loader uses `AddIns`.
 - A document that can hold macros (such as `.docm`, `.xlsm`, `.xlsb`, `.pptm`, or the older `.doc`, `.xls` and `.ppt`) may prompt when opened.
   The tool does not open it: open it yourself first. For Excel also use `--in-place`, or save it as `.xlsx`.
@@ -83,6 +85,7 @@ An app reads an add-in only when it loads it, so each update is unload, replace,
 - Code that does not compile, or a `MsgBox`, opens a dialog that you must answer.
   Until then the tool sends the app nothing, because Excel quits on a command sent during a dialog.
 - An endless loop blocks the app.
+- Excel: `load` needs an open workbook; a hidden one such as PERSONAL.XLSB does not count. `run` and `exec` open theirs first.
 - A macro acts on the active file. The target is checked just before it runs.
 - Undo: Word and PowerPoint only. Files a macro writes or deletes cannot be undone.
 - No breakpoints or stepping; use the VBA editor for those.
