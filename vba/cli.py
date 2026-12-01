@@ -43,19 +43,25 @@ Usage:
 Notes:
     1. What works where:
        Mac          everything
-       Windows      list, pull and install, not yet tried on a real Windows PC; no live commands (load, run, exec,
-                    unload, status). Test a change in the VBA editor, then install it. Normal.dotm and PERSONAL.XLSB
-                    are looked for in %APPDATA%\\Microsoft; use --file if yours is elsewhere.
+       Windows      list, pull and install, not yet tried on a real PC;
+                    no live commands (load, run, exec, unload, status).
+                    Test a change in the VBA editor, then install it.
+                    Normal.dotm and PERSONAL.XLSB are looked for in
+                    %APPDATA%\\Microsoft; use --file if yours is elsewhere.
        Linux        list, pull and install, with --file; not yet tried either
     2. PowerPoint has no default macro file: use --file or VBA_POWERPOINT_FILE.
        VBA_WORD_FILE and VBA_EXCEL_FILE replace the other defaults.
     3. A .pptm with a .ppam beside it: install updates both.
     4. Excel cannot undo a macro, so run and exec work on a copy of --doc. Word and PowerPoint use the file itself.
+       A workbook that can hold macros (.xlsm, .xlsb, .xls) may prompt when opened, so it is not:
+       save it as .xlsx, or open it yourself and use --in-place.
     5. Excel needs a restart the first time, for its loader add-in.
     6. install replaces the procedures in CODE.bas by name, adds those the file lacks, and leaves the rest alone.
        It never deletes one. It backs up, checks the result, then swaps the file in one step; undo is the backup.
-    7. Backups and copies: ~/Library/Application Support/vba (Windows: %LOCALAPPDATA%\\vba; Linux:
-       ~/.local/share/vba), or VBA_HOME.
+    7. Backups (backups/) and Excel copies (copies/) are never deleted. They are here, unless VBA_HOME is set:
+       Mac          ~/Library/Application Support/vba
+       Windows      %LOCALAPPDATA%\\vba
+       Linux        ~/.local/share/vba
     8. A dialog is reported, never clicked, and nothing more is sent to the app until it is gone.
        Seeing it needs the Accessibility permission, so live actions do too.
 

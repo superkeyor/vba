@@ -66,12 +66,31 @@ def test_target_must_be_named(doc, new):
         core.target(WORD, doc, new)
 
 
-def test_macro_files_are_not_opened(tmp_path, monkeypatch):
+@pytest.mark.parametrize("suffix", [".docm", ".doc", ".dot", ".potm", ".ppt", ".PPS", ".xls"])
+def test_macro_files_are_not_opened(tmp_path, monkeypatch, suffix):
     monkeypatch.setattr(mac, "active", lambda host: "Document1")
-    path = tmp_path / "a.docm"
+    path = tmp_path / f"a{suffix}"
     path.touch()
     with pytest.raises(VBAError, match="open it yourself"):
         mac.open_target(WORD, path)
+
+
+@pytest.mark.parametrize("suffix, in_place, copied", [
+    (".xlsx", False, True), (".xlsm", False, None), (".XLSB", False, None), (".xls", False, None), (".xltm", False, None), (".xlsm", True, False)])
+def test_excel_copy(tmp_path, monkeypatch, suffix, in_place, copied):
+    started = []
+    monkeypatch.setenv("VBA_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(mac, "start", lambda h: started.append(h))
+    monkeypatch.setattr(mac, "open_target", lambda h, p: p.name)
+    path = tmp_path / f"a{suffix}"
+    path.touch()
+    if copied is None:
+        with pytest.raises(VBAError, match="save it as .xlsx"):
+            core.target(files.HOSTS["excel"], str(path))
+        assert not started
+    else:
+        assert core.target(files.HOSTS["excel"], str(path), in_place=in_place)[2] is copied
+    assert (tmp_path / "home/copies").exists() is bool(copied)
 
 
 def test_exec_unloads_after_an_error(monkeypatch):

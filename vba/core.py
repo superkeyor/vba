@@ -117,13 +117,17 @@ def target(host, doc=None, new=False, in_place=False):
     """(full name of the active target, the path used, whether it is a copy)"""
     if new == bool(doc):
         raise VBAError("say what to run on: --doc PATH or --new")
-    mac.start(host)
     if new:
+        mac.start(host)
         return mac.new_target(host), None, False
     path = Path(doc).expanduser().resolve()
     if not path.is_file():
         raise VBAError(f"no such file: {path}")
     copied = host.key == "excel" and not in_place
+    if copied and path.suffix.lower() in mac.MACRO_TYPES:
+        raise VBAError(f"{path.name} can hold macros, so opening a copy may prompt: save it as .xlsx and use that, "
+                       "or open it yourself and use --in-place (command line only; changes the file)")
+    mac.start(host)
     if copied:
         folder = files.home() / "copies"
         folder.mkdir(parents=True, exist_ok=True)

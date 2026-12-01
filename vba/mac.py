@@ -27,6 +27,12 @@ FOLDERS = {
     "excel": CONTENT / "Add-Ins.localized",
     "powerpoint": CONTENT / "Add-Ins.localized",
 }
+# files that can hold macros: opening one may prompt
+MACRO_TYPES = (
+    ".docm", ".dotm", ".doc", ".dot",
+    ".xlsm", ".xlsb", ".xltm", ".xlam", ".xls", ".xlt", ".xla",
+    ".pptm", ".potm", ".ppsm", ".ppam", ".ppt", ".pot", ".pps", ".ppa",
+)
 # what each app calls its open file and how it is told to load an add-in
 ACTIVE = {"word": "active document", "excel": "active workbook", "powerpoint": "active presentation"}
 VBA_ACTIVE = {"word": "ActiveDocument", "excel": "ActiveWorkbook", "powerpoint": "ActivePresentation"}
@@ -382,8 +388,8 @@ def open_target(host, path):
     """Make path the active file and return its full name as the app gives it."""
     name = active(host)
     if not same_file(name, path):
-        if path.suffix.lower() in (".docm", ".dotm", ".xlsm", ".xlsb", ".xlam", ".pptm", ".ppam"):
-            raise VBAError(f"{path.name} can hold macros, so opening it would prompt: open it yourself first")
+        if path.suffix.lower() in MACRO_TYPES:
+            raise VBAError(f"{path.name} can hold macros, so opening it may prompt: open it yourself first")
         subprocess.run(["open", "-a", host.app, str(path)], check=True)
         for _ in range(30):
             time.sleep(1)

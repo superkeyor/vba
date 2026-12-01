@@ -15,7 +15,7 @@ Read, change, debug and install VBA for Word, Excel and PowerPoint, from the com
 | Default macro files | Found | Looked for in `%APPDATA%\Microsoft` | None |
 | `mcp` | All tools | `vba_help`, `vba_list`, `vba_pull` | `vba_help`, `vba_list`, `vba_pull` |
 
-Live control uses AppleScript. Windows would need a version for COM, which is not written.
+Live control uses AppleScript, so it is Mac only; see [To do](#to-do) for Windows.
 Until then, on Windows: test a change in the VBA editor, then `install` it with the app closed.
 
 ## Run
@@ -37,7 +37,7 @@ uvx --from /path/to/vba vba --help    # from a checkout
 ```
 
 The server runs VBA in your open Office apps, so a client can do whatever VBA can.
-It has no `install`, and Excel files are always copied first.
+It has no `install`, and an Excel file given as `doc` is copied first; other files the code opens are not.
 
 ## How live loading works
 
@@ -50,6 +50,34 @@ It has no `install`, and Excel files are always copied first.
 An app reads an add-in only when it loads it, so each update is unload, replace, load.
 `run` and `exec` add a caller to the code that checks the target file, catches errors and returns a function's value.
 
+### Where the files go
+
+`OFFICE` is `~/Library/Group Containers/UBF8T346G9.Office`, and `CONTENT` is `OFFICE/User Content.localized`.
+`HOME` is the data folder in note 7 of `vba --help`.
+
+| File | Location | Removed |
+|---|---|---|
+| Word dev add-in | `CONTENT/Startup.localized/Word/VBADev.dotm` | By `unload`, or at the end of `exec` |
+| Excel dev add-in | `CONTENT/Add-Ins.localized/VBADev.xlam` | Same |
+| PowerPoint dev add-in | `CONTENT/Add-Ins.localized/VBADev.ppam` | Same |
+| Excel loader | `CONTENT/Startup.localized/Excel/VBALoader.xlam` | By `vba excel unload --loader`, with Excel closed |
+| Loaded code | `HOME/dev/APP.bas` | By `unload`, or at the end of `exec` |
+| Macro result | `OFFICE/vba_result.txt` | After each run |
+| Excel copies of `--doc` | `HOME/copies/NAME-TIME.xlsx` | Never |
+| `install` backups | `HOME/backups/NAME-TIME.EXT` | Never |
+| Files being read or built | System temp folder | When the step ends |
+
+`--new` opens an unsaved file. If `exec` stops on a dialog or a timeout, the add-in stays until `unload`.
+
+### Prompts
+
+- The tool's own add-ins should load without an Enable Macros prompt.
+  Excel would prompt for an ordinary open, so the loader uses `AddIns`.
+- A document that can hold macros (such as `.docm`, `.xlsm`, `.xlsb`, `.pptm`, or the older `.doc`, `.xls` and `.ppt`) may prompt when opened.
+  The tool does not open it: open it yourself first. For Excel also use `--in-place`, or save it as `.xlsx`.
+- macOS asks to allow Accessibility (to see dialogs) and Automation (to control the app) for the terminal or
+  MCP client. Office may ask for access to other files that a macro opens.
+
 ## Limits
 
 - Code that does not compile, or a `MsgBox`, opens a dialog that you must answer.
@@ -58,6 +86,16 @@ An app reads an add-in only when it loads it, so each update is unload, replace,
 - A macro acts on the active file. The target is checked just before it runs.
 - Undo: Word and PowerPoint only. Files a macro writes or deletes cannot be undone.
 - No breakpoints or stepping; use the VBA editor for those.
+
+## To do
+
+- Windows: live commands, possibly through COM. Ideas, none tried:
+    - `Application.Run`, and `AddIns.Add` with `Installed` or `Loaded`, are available to COM directly,
+      so Excel may not need the loader.
+    - Calling COM from PowerShell would keep pyOpenVBA the only dependency; pywin32 would add one.
+    - Check what macro prompts appear under COM without changing security settings, and find another way to
+      see dialogs than the Mac's Accessibility.
+- Windows and Linux: try `list`, `pull` and `install` on real machines.
 
 ## Test
 
