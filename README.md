@@ -13,7 +13,7 @@ Read, change, debug and install VBA for Word, Excel and PowerPoint, from the com
 | `list`, `pull`, `install` | Yes | Yes, but not yet tried on a real PC | Same, with `--file` |
 | `load`, `run`, `exec`, `unload`, `status` | Yes | No | No |
 | Default macro files | Found | Looked for in `%APPDATA%\Microsoft` | None |
-| `mcp` | All tools | `vba_help`, `vba_list`, `vba_pull` | `vba_help`, `vba_list`, `vba_pull` |
+| `mcp` | All tools | `help`, `list`, `pull` | `help`, `list`, `pull` |
 
 Live control uses AppleScript, so it is Mac only; see [To do](#to-do) for Windows.
 Until then, on Windows: test a change in the VBA editor, then `install` it with the app closed.

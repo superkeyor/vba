@@ -172,25 +172,25 @@ def test_mcp_protocol():
 
 
 def test_mcp_help():
-    answer = ask("tools/call", {"name": "vba_help"})["result"]
+    answer = ask("tools/call", {"name": "help"})["result"]
     assert not answer["isError"] and answer["content"][0]["text"].endswith(cli.HELP)
 
 
 def test_mcp_tools():
     tools = {t["name"]: t for t in ask("tools/list")["result"]["tools"]}
-    assert "vba_install" not in tools and "in_place" not in json.dumps(tools)
-    assert tools["vba_list"]["annotations"]["readOnlyHint"] and not tools["vba_exec"]["annotations"]["readOnlyHint"]
-    assert ask("tools/call", {"name": "vba_install", "arguments": {}})["error"]["code"] == -32602
+    assert "install" not in tools and "in_place" not in json.dumps(tools)
+    assert tools["list"]["annotations"]["readOnlyHint"] and not tools["exec"]["annotations"]["readOnlyHint"]
+    assert ask("tools/call", {"name": "install", "arguments": {}})["error"]["code"] == -32602
 
 
 @pytest.mark.parametrize("name, args, message", [
-    ("vba_list", {}, "missing: app"),
-    ("vba_list", {"app": "nope"}, "unknown app"),
-    ("vba_list", {"app": "word", "x": 1}, "unknown argument"),
-    ("vba_pull", {"app": "word", "names": []}, "empty"),
-    ("vba_pull", {"app": "word", "names": [1]}, "expected strings"),
-    ("vba_exec", {"app": "excel", "code": "", "macro": "a", "in_place": True}, "unknown argument"),
-    ("vba_exec", {"app": "word", "code": CODE, "macro": "Go", "timeout": 0}, "1 to 600"),
+    ("list", {}, "missing: app"),
+    ("list", {"app": "nope"}, "unknown app"),
+    ("list", {"app": "word", "x": 1}, "unknown argument"),
+    ("pull", {"app": "word", "names": []}, "empty"),
+    ("pull", {"app": "word", "names": [1]}, "expected strings"),
+    ("exec", {"app": "excel", "code": "", "macro": "a", "in_place": True}, "unknown argument"),
+    ("exec", {"app": "word", "code": CODE, "macro": "Go", "timeout": 0}, "1 to 600"),
 ])
 def test_mcp_refuses(name, args, message):
     answer = ask("tools/call", {"name": name, "arguments": args})["result"]

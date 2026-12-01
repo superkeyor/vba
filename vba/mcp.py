@@ -26,11 +26,11 @@ INSTRUCTIONS = (
     "Runs VBA in the user's own Word, Excel or PowerPoint on a Mac. Show the user the code before its first run on "
     "a real file. Word and PowerPoint change the open file (in Word, wrap edits in Application.UndoRecord); Excel "
     "works on a copy because it cannot undo macros. Unload when done. A dialog is reported, never clicked. "
-    "Call vba_help for the workflow and limits."
+    "Call help for the workflow and limits."
 )
 
 HELP = """\
-Here list, pull, load, run, exec, unload and status are the tools vba_list, vba_pull and so on.
+Here list, pull, load, run, exec, unload and status are tools of the same names.
 Code is passed as text, not as a file. There is no install, --in-place or --loader: give the user the edited
 code as a .bas file and the install command to run. The rest is the command line help:
 
@@ -38,25 +38,25 @@ code as a .bas file and the install command to run. The rest is the command line
 
 # name: (description, properties, required, read-only, call)
 TOOLS = {
-    "vba_help": ("Workflow for fixing a macro, what install does, and the limits. Read this first.",
-                 {}, [], True, lambda h, a: HELP),
-    "vba_status": ("Whether the app runs, the dev add-in is loaded, or a dialog is open.",
-                   {"app": APP}, ["app"], True, lambda h, a: core.status(h)),
-    "vba_list": ("Macros in the user's macro file.",
-                 {"app": APP, "file": FILE}, ["app"], True, lambda h, a: core.list_macros(h, a.get("file"))),
-    "vba_pull": ("Source of macros with the procedures they use.",
-                 {"app": APP, "names": {"type": "array", "items": TEXT, "minItems": 1}, "file": FILE},
-                 ["app", "names"], True, lambda h, a: core.pull(h, a["names"], a.get("file"))),
-    "vba_load": ("Load code into the running app as a dev add-in, replacing what was loaded.",
-                 {"app": APP, "code": CODE}, ["app", "code"], False, lambda h, a: core.load(h, a["code"])),
-    "vba_run": ("Run a macro of the loaded code on one file.",
-                {"app": APP, **WHERE}, ["app", "macro"], False,
-                lambda h, a: core.run(h, a["macro"], a.get("args", []), **where(a))),
-    "vba_exec": ("Load code, run a macro on one file, unload.",
-                 {"app": APP, "code": CODE, **WHERE}, ["app", "code", "macro"], False,
-                 lambda h, a: core.execute(h, a["code"], a["macro"], a.get("args", []), **where(a))),
-    "vba_unload": ("Remove the dev add-in.",
-                   {"app": APP}, ["app"], False, lambda h, a: core.unload(h)),
+    "help": ("Workflow for fixing a macro, what install does, and the limits. Read this first.",
+             {}, [], True, lambda h, a: HELP),
+    "status": ("Whether the app runs, the dev add-in is loaded, or a dialog is open.",
+               {"app": APP}, ["app"], True, lambda h, a: core.status(h)),
+    "list": ("Macros in the user's macro file.",
+             {"app": APP, "file": FILE}, ["app"], True, lambda h, a: core.list_macros(h, a.get("file"))),
+    "pull": ("Source of macros with the procedures they use.",
+             {"app": APP, "names": {"type": "array", "items": TEXT, "minItems": 1}, "file": FILE},
+             ["app", "names"], True, lambda h, a: core.pull(h, a["names"], a.get("file"))),
+    "load": ("Load code into the running app as a dev add-in, replacing what was loaded.",
+             {"app": APP, "code": CODE}, ["app", "code"], False, lambda h, a: core.load(h, a["code"])),
+    "run": ("Run a macro of the loaded code on one file.",
+            {"app": APP, **WHERE}, ["app", "macro"], False,
+            lambda h, a: core.run(h, a["macro"], a.get("args", []), **where(a))),
+    "exec": ("Load code, run a macro on one file, unload.",
+             {"app": APP, "code": CODE, **WHERE}, ["app", "code", "macro"], False,
+             lambda h, a: core.execute(h, a["code"], a["macro"], a.get("args", []), **where(a))),
+    "unload": ("Remove the dev add-in.",
+               {"app": APP}, ["app"], False, lambda h, a: core.unload(h)),
 }
 KINDS = {"string": str, "array": list, "boolean": bool, "integer": int}
 
