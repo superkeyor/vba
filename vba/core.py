@@ -8,7 +8,7 @@ import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import Busy, VBAError, files, mac, source
+from . import Busy, VBAError, files, live, mac, runner, source
 
 
 def get_host(name):
@@ -107,7 +107,7 @@ def check_dev(host, code, file=None):
 
 def load(host, code):
     warnings = check_dev(host, code)
-    path = mac.load(host, source.normalize(code))
+    path = live.backend().load(host, source.normalize(code))
     keep = dev_source(host)
     keep.parent.mkdir(parents=True, exist_ok=True)
     keep.write_text(source.normalize(code), encoding="utf-8")
@@ -118,24 +118,25 @@ def target(host, doc=None, new=False, in_place=False):
     """(full name of the active target, the path used, whether it is a copy)"""
     if new == bool(doc):
         raise VBAError("say what to run on: --doc PATH or --new")
+    backend = live.backend()
     if new:
-        mac.start(host)
-        return mac.new_target(host), None, False
+        backend.start(host)
+        return backend.new_target(host), None, False
     path = Path(doc).expanduser().resolve()
     if not path.is_file():
         raise VBAError(f"no such file: {path}")
     copied = host.key == "excel" and not in_place
-    if copied and path.suffix.lower() in mac.MACRO_TYPES:
+    if copied and path.suffix.lower() in files.MACRO_TYPES:
         raise VBAError(f"{path.name} can hold macros, so opening a copy may prompt: save it as .xlsx and use that, "
                        "or open it yourself and use --in-place (changes the file)")
-    mac.start(host)
+    backend.start(host)
     if copied:
         folder = files.home() / "copies"
         folder.mkdir(parents=True, exist_ok=True)
         copy = folder / f"{path.stem}-{files.stamp()}{path.suffix}"
         shutil.copy2(path, copy)
         path = copy
-    return mac.open_target(host, path), path, copied
+    return backend.open_target(host, path), path, copied
 
 
 def run_code(host, code, macro, args=(), doc=None, new=False, in_place=False, timeout=60, track=None):
@@ -147,12 +148,12 @@ def run_code(host, code, macro, args=(), doc=None, new=False, in_place=False, ti
         raise VBAError("--timeout: 1 to 600")
     warnings = check_dev(host, code)
     # fail on a wrong macro name before anything opens
-    mac.runner(host, code, macro, args, "", "")
-    if host.key == "excel":
-        # before the target, which would start Excel without it
-        mac.ensure_loader(host)
+    runner.build(host, code, macro, args, "", "", "")
+    backend = live.backend()
+    # before the target, which would start the app without it
+    backend.prepare(host)
     name, path, copied = target(host, doc, new, in_place)
-    result = mac.run(host, source.normalize(code), macro, list(args), name, timeout, track)
+    result = backend.run(host, source.normalize(code), macro, list(args), name, timeout, track)
     return {"result": result, "target": str(path or name), "copy": copied, "warnings": warnings}
 
 
@@ -181,22 +182,16 @@ def execute(host, code, macro, args=(), **where):
 def unload(host, loader=False):
     if loader and host.key != "excel":
         raise VBAError("--loader is for excel")
-    answer = {"unloaded": mac.unload(host)}
+    backend = live.backend()
+    answer = {"unloaded": backend.unload(host)}
     dev_source(host).unlink(missing_ok=True)
     if loader:
-        answer["loader_removed"] = mac.remove_loader(host)
+        answer["loader_removed"] = backend.remove_loader(host)
     return answer
 
 
 def status(host):
-    mac.require_mac()
-    on = mac.running(host)
-    shown = mac.dialogs(host) if on else ""
-    answer = {"app": host.app, "running": on, "loaded": "unknown" if shown else mac.is_loaded(host),
-              "dev_file": mac.dev_path(host).exists(), "dialog": shown}
-    if host.key == "excel":
-        answer["loader"] = mac.LOADER.exists()
-    return answer
+    return live.backend().status(host)
 
 
 def rewrite(host, file, edit, dry_run):

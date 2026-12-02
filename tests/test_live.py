@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from vba import Busy, VBAError, cli, core, files, mac, mcp, source
+from vba import Busy, VBAError, cli, core, files, live, mac, mcp, runner, source
 
 WORD = files.HOSTS["word"]
 CODE = "Sub Go(a, b)\nEnd Sub\nFunction Name()\nEnd Function\nPrivate Sub Hidden()\nEnd Sub\n"
@@ -16,11 +16,11 @@ CODE = "Sub Go(a, b)\nEnd Sub\nFunction Name()\nEnd Function\nPrivate Sub Hidden
     ("", '""'), ('say "hi"', '"say ""hi"""'), ("é", "ChrW(233)"), ("a\nb", '"a" & ChrW(10) & "b"'),
     ("\U0001f600", "ChrW(-10179) & ChrW(-8704)")])
 def test_literal(text, vba):
-    assert mac.literal(text) == vba
+    assert runner.literal(text) == vba
 
 
 def test_decode():
-    assert mac.decode("a\\u000Ab\\u00E9\\u005C\\uD83D\\uDE00") == "a\nbé\\\U0001f600"
+    assert runner.decode("a\\u000Ab\\u00E9\\u005C\\uD83D\\uDE00") == "a\nbé\\\U0001f600"
 
 
 def test_posix():
@@ -43,32 +43,32 @@ def test_same_file(tmp_path):
 
 
 def test_runner():
-    text = mac.runner(WORD, CODE, "go", ["1", 'x"'], "/tmp/d/a.docx", "n1")
+    text = runner.build(WORD, CODE, "go", ["1", 'x"'], "/tmp/d/a.docx", "n1", "/r.txt")
     assert 'Go "1", "x"""' in text and 'want = "/d/a.docx"' in text and "{" not in text
-    assert "vbaDevOut = Name()" in mac.runner(WORD, CODE, "NAME", [], "Document1", "n1")
+    assert "vbaDevOut = Name()" in runner.build(WORD, CODE, "NAME", [], "Document1", "n1", "/r.txt")
     source.procedures(text)
     with pytest.raises(VBAError, match="no macro Nope"):
-        mac.runner(WORD, CODE, "Nope", [], "Document1", "n1")
+        runner.build(WORD, CODE, "Nope", [], "Document1", "n1", "/r.txt")
 
 
 def test_runner_keeps_braces_in_arguments():
-    assert 'Go "{result} {active}", "{x}"' in mac.runner(WORD, CODE, "Go", ["{result} {active}", "{x}"], "Document1", "n1")
+    assert 'Go "{result} {active}", "{x}"' in runner.build(WORD, CODE, "Go", ["{result} {active}", "{x}"], "Document1", "n1", "/r.txt")
 
 
 def test_one_undo_step():
     for app, sign in (("word", "StartCustomRecord \"VBA Name\""), ("powerpoint", None), ("excel", None)):
-        text = mac.runner(files.HOSTS[app], CODE, "Name", [], "Document1", "n1")
+        text = runner.build(files.HOSTS[app], CODE, "Name", [], "Document1", "n1", "/r.txt")
         assert "{" not in text and (sign in text if sign else "Undo" not in text)
-    text = mac.runner(WORD, CODE, "Name", [], "Document1", "n1")
-    assert text.index("vbaDevLevel = ") < text.index("vbaDevOut = Name()") and text.count(mac.UNDO["word"][1]) == 2
+    text = runner.build(WORD, CODE, "Name", [], "Document1", "n1", "/r.txt")
+    assert text.index("vbaDevLevel = ") < text.index("vbaDevOut = Name()") and text.count(runner.UNDO["word"][1]) == 2
     assert source.procedures(text)
 
 
 def test_track():
-    text = mac.runner(WORD, CODE, "Name", [], "Document1", "n1", "on")
-    assert "TrackRevisions = False" in mac.runner(WORD, CODE, "Name", [], "Document1", "n1", "off")
-    assert text.index("TrackRevisions = True") < text.index("vbaDevOut = Name()") and text.count(mac.UNTRACK) == 2
-    assert "TrackRevisions = True" not in mac.runner(WORD, CODE, "Name", [], "Document1", "n1")
+    text = runner.build(WORD, CODE, "Name", [], "Document1", "n1", "/r.txt", "on")
+    assert "TrackRevisions = False" in runner.build(WORD, CODE, "Name", [], "Document1", "n1", "/r.txt", "off")
+    assert text.index("TrackRevisions = True") < text.index("vbaDevOut = Name()") and text.count(runner.UNTRACK) == 2
+    assert "TrackRevisions = True" not in runner.build(WORD, CODE, "Name", [], "Document1", "n1", "/r.txt")
     with pytest.raises(VBAError, match="--track is for word"):
         core.run_code(files.HOSTS["excel"], CODE, "Name", new=True, track="on")
     with pytest.raises(VBAError, match="1 to 600"):
@@ -241,3 +241,34 @@ def test_mcp_stream(monkeypatch):
     mcp.serve()
     lines = [json.loads(x) for x in Stream.buffer.getvalue().splitlines()]
     assert [x.get("result", x.get("error", {}).get("code")) for x in lines] == [{}, -32700]
+
+
+@pytest.mark.parametrize("message, reset, after, raised", [
+    ("", False, "", None),                                        # some other dialog: left alone
+    ("Compile error:\n\nSyntax error", True, "", None),          # Excel: break mode, then reset
+    ("Compile error in hidden module", False, "", None),         # Word and PowerPoint
+    ("Compile error:", False, "[] Save?", Busy),                  # another dialog stays
+])
+def test_compile_error_is_closed_and_reported(monkeypatch, message, reset, after, raised):
+    breaks = ["[x [break]] the VBA editor is in break mode"] * 2 if reset else []
+    sent, shown = [], iter(breaks + [after, after])
+    monkeypatch.setattr(mac, "load", lambda *a: None)
+    monkeypatch.setattr(mac, "time", type("T", (), {"sleep": staticmethod(lambda s: None)}))
+    monkeypatch.setattr(mac, "dialogs", lambda h: next(shown))
+
+    def busy(*a, **k):
+        raise Busy("waiting on a dialog")
+    monkeypatch.setattr(mac, "tell", busy)
+    monkeypatch.setattr(mac, "osa", lambda script, *a, **k: sent.append(script) or (message if script == mac.DISMISS else "reset"))
+    expected = Busy if not message else raised or VBAError
+    with pytest.raises(expected) as e:
+        mac.run(WORD, CODE, "Name", [], "Document1", 60)
+    if expected is VBAError:
+        assert str(e.value).startswith("Name: Compile error") and type(e.value) is VBAError
+        assert ("hidden module" in message) == ("say this of any compile error" in str(e.value))
+    assert sent == [mac.DISMISS] + ([mac.RESET] * 2 if reset else [])
+
+
+def test_backend(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert live.backend() is mac

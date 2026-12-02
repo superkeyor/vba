@@ -32,7 +32,8 @@ INSTRUCTIONS = (
     "code before its first run on a real file. Word and PowerPoint change the open file, and each run is one undo "
     "step. Excel works on a copy because it cannot undo macros, unless in_place. Unload when done. "
     "Before apply, remove, restore or prune: run it with dry_run, show the user the result, and wait for their OK. "
-    "They quit the app themselves. A dialog is reported, never clicked. Call help for the workflow and limits."
+    "They quit the app themselves. A compile error comes back as the error; any other dialog is reported, never "
+    "clicked, for the user to answer. Call help for the workflow and limits."
 )
 
 HELP = """\

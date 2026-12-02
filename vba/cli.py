@@ -81,7 +81,8 @@ Notes:
        Mac          ~/Library/Application Support/vba
        Windows      %LOCALAPPDATA%\\vba
        Linux        ~/.local/share/vba
-    10. A dialog is reported, never clicked, and nothing more is sent to the app until it is gone.
+    10. A compile error's message is closed and returned as the error. Any other dialog is reported, never
+        clicked, and nothing more is sent to the app until it is gone.
         Seeing it needs the Accessibility permission, so live actions do too.
 
 Example:

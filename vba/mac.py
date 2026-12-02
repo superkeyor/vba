@@ -8,7 +8,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import time
 from pathlib import Path
@@ -16,26 +15,19 @@ from urllib.parse import unquote
 
 from . import Busy, VBAError, files, source
 from .files import running
+from .runner import RUNNER, build, decode
 
 GROUP = Path.home() / "Library/Group Containers/UBF8T346G9.Office"
 CONTENT = GROUP / "User Content.localized"
 RESULT = GROUP / "vba_result.txt"       # the apps may write here without asking
-RUNNER = "VBADevRun"
 LOADER = CONTENT / "Startup.localized/Excel/VBALoader.xlam"
 FOLDERS = {
     "word": CONTENT / "Startup.localized/Word",
     "excel": CONTENT / "Add-Ins.localized",
     "powerpoint": CONTENT / "Add-Ins.localized",
 }
-# files that can hold macros: opening one may prompt
-MACRO_TYPES = (
-    ".docm", ".dotm", ".doc", ".dot",
-    ".xlsm", ".xlsb", ".xltm", ".xlam", ".xls", ".xlt", ".xla",
-    ".pptm", ".potm", ".ppsm", ".ppam", ".ppt", ".pot", ".pps", ".ppa",
-)
 # what each app calls its open file and how it is told to load an add-in
 ACTIVE = {"word": "active document", "excel": "active workbook", "powerpoint": "active presentation"}
-VBA_ACTIVE = {"word": "ActiveDocument", "excel": "ActiveWorkbook", "powerpoint": "ActivePresentation"}
 BLANK = {"word": "make new document", "excel": "make new workbook", "powerpoint": "make new presentation"}
 FLAG = {"word": "installed", "powerpoint": "loaded"}
 ADDIN = {"word": "VBADev.dotm", "powerpoint": "VBADev"}
@@ -68,135 +60,6 @@ Public Function VBADevGet(n As String) As String
     Next a
 End Function
 '''
-
-RUNNER_CODE = '''
-
-Public Sub {runner}()
-    Dim vbaDevOut As Variant
-    Dim vbaDevText As String
-    Dim vbaDevDoc As Object
-    Dim vbaDevWas As Boolean
-    Dim vbaDevLevel As Long
-    On Error GoTo VBADevFail
-    If Not VBADevTarget() Then
-        VBADevReport "ERR", "the active file is not the target; nothing was run"
-        Exit Sub
-    End If
-    {undo}
-    {track}
-    {call}
-    On Error Resume Next
-    {untrack}
-    {undone}
-    vbaDevText = "(a value that is not text)"
-    vbaDevText = CStr(vbaDevOut)
-    VBADevReport "OK", vbaDevText
-    Exit Sub
-VBADevFail:
-    VBADevReport "ERR", "Error " & Err.Number & ": " & Err.Description
-    {untrack}
-    {undone}
-End Sub
-{undocode}
-Private Sub VBADevUntrack(doc As Object, was As Boolean)
-    On Error Resume Next
-    doc.TrackRevisions = was
-End Sub
-
-Private Function VBADevTarget() As Boolean
-    Dim p As String
-    Dim want As String
-    want = {tail}
-    If want = "" Then
-        VBADevTarget = ({active}.Path = "" And {active}.Name = {name})
-    Else
-        p = Replace(Replace(Replace({active}.FullName, ":", "/"), "%20", " "), "\\", "/")
-        VBADevTarget = (StrComp(Right(p, Len(want)), want, vbTextCompare) = 0)
-    End If
-End Function
-
-Private Sub VBADevReport(status As String, text As String)
-    Dim f As Integer
-    Dim i As Long
-    Dim n As Long
-    Dim out As String
-    For i = 1 To Len(text)
-        n = AscW(Mid(text, i, 1)) And &HFFFF&
-        If n >= 32 And n <= 126 And n <> 92 Then
-            out = out & ChrW(n)
-        Else
-            out = out & "\\u" & Right("0000" & Hex(n), 4)
-        End If
-    Next i
-    f = FreeFile
-    Open {result} For Output As #f
-    Print #f, {nonce}
-    Print #f, status
-    Print #f, out
-    Close #f
-End Sub
-'''
-
-
-# before and after the macro: one undo step in Word, and Track Changes as asked, then as it was, also after an error
-UNDO = {
-    "word": ("vbaDevLevel = VBADevUndoStart()", "VBADevUndoEnd vbaDevLevel"),
-    "powerpoint": ("", ""),     # makes a run one step by itself; has no StartNewUndoEntry on a Mac
-    "excel": ("", ""),          # cannot undo a macro
-}
-UNDO_CODE = {
-    "word": '''
-Private Function VBADevUndoStart() As Long
-    On Error Resume Next
-    VBADevUndoStart = Application.UndoRecord.CustomRecordLevel
-    Application.UndoRecord.StartCustomRecord {title}
-End Function
-
-Private Sub VBADevUndoEnd(level As Long)
-    Dim i As Long
-    On Error Resume Next
-    For i = 1 To 20
-        If Application.UndoRecord.CustomRecordLevel <= level Then Exit For
-        Application.UndoRecord.EndCustomRecord
-    Next i
-End Sub
-''',
-    "powerpoint": "",
-    "excel": "",
-}
-TRACK = """Set vbaDevDoc = ActiveDocument
-    vbaDevWas = vbaDevDoc.TrackRevisions
-    vbaDevDoc.TrackRevisions = {onoff}"""
-UNTRACK = "VBADevUntrack vbaDevDoc, vbaDevWas"
-
-
-def literal(text):
-    """A VBA string expression; non-ASCII as ChrW, which any code page can hold."""
-    data = text.encode("utf-16-le")
-    units = [int.from_bytes(data[i:i + 2], "little") for i in range(0, len(data), 2)]
-    parts, plain = [], ""
-    for n in units:
-        if 32 <= n <= 126:
-            plain += '""' if n == 34 else chr(n)
-        else:
-            if plain:
-                parts.append(f'"{plain}"')
-            plain = ""
-            parts.append(f"ChrW({n if n < 0x8000 else n - 0x10000})")
-    if plain or not parts:
-        parts.append(f'"{plain}"')
-    return " & ".join(parts)
-
-
-def decode(text):
-    units = re.sub(r"\\u([0-9A-Fa-f]{4})", lambda m: chr(int(m[1], 16)), text)
-    return units.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
-
-
-def require_mac():
-    if sys.platform != "darwin":
-        raise VBAError("load, run, exec, unload and status need a Mac so far; list, extract, apply, remove, restore and prune work here")
-
 
 def osa(script, *args, timeout=30):
     try:
@@ -250,6 +113,74 @@ def check_free(host):
         raise Busy(f"{host.app} is waiting on a dialog; answer it yourself: {shown}")
 
 
+# the VBA editor's own message after a run of ours: the only dialog the tool closes
+DISMISS = '''on run argv
+tell application "System Events" to tell process (item 1 of argv)
+    set shown to {}
+    repeat with w in windows
+        set s to ""
+        try
+            set s to subrole of w
+        end try
+        if s is "AXDialog" or s is "AXSystemDialog" then set end of shown to w
+    end repeat
+    if (count shown) is not 1 then return ""
+    set w to item 1 of shown
+    set texts to value of static texts of w
+    if (count texts) < 2 or item 1 of texts is not "Microsoft Visual Basic" then return ""
+    if (count buttons of w) is not 1 then return ""
+    set o to ""
+    repeat with i from 2 to count texts
+        set o to o & (item i of texts) & " "
+    end repeat
+    click button 1 of w
+    return o
+end tell
+end run'''
+RESET = '''on run argv
+tell application "System Events" to tell process (item 1 of argv)
+    repeat with w in windows
+        if (name of w) contains "[break]" then
+            set frontmost to true
+            perform action "AXRaise" of w
+            delay 0.5
+            click menu item "Reset" of menu 1 of menu bar item "Run" of menu bar 1
+            return "reset"
+        end if
+    end repeat
+    return ""
+end tell
+end run'''
+
+
+def dismiss_vba_error(host):
+    """Close the VBA editor's error message that a run of ours caused, and leave break mode.
+
+    Only a single dialog titled Microsoft Visual Basic with a single button (OK) is closed: a compile error.
+    Returns its text, or "" when the dialog is anything else, which is left for the user.
+    """
+    try:
+        message = " ".join(osa(DISMISS, host.app, timeout=10).split())
+    except (TimeoutError, VBAError):
+        return ""
+    if not message:
+        return ""
+    time.sleep(1)
+    shown = dialogs(host)
+    for _ in range(5):          # Excel stops in break mode; Word and PowerPoint do not
+        if "[break]" not in shown:
+            break
+        try:                    # the editor's menus take a moment to answer
+            osa(RESET, host.app, timeout=10)
+        except (TimeoutError, VBAError):
+            pass
+        time.sleep(1)
+        shown = dialogs(host)
+    if shown:
+        raise Busy(f"{message}\n{host.app} still waits; answer it yourself: {shown}")
+    return message
+
+
 def tell(host, body, *args, timeout=30):
     """Run an AppleScript body in the app, never while it shows a dialog. A dialog is reported, never clicked."""
     check_free(host)
@@ -265,7 +196,6 @@ def tell(host, body, *args, timeout=30):
 
 
 def start(host):
-    require_mac()
     if not running(host):
         subprocess.run(["open", "-a", host.app], check=True)
         for _ in range(30):
@@ -299,7 +229,6 @@ def loader_code():
 
 def ensure_loader(host):
     """Excel loads add-ins without a prompt only from code in its startup folder."""
-    require_mac()
     if loader_code() != LOADER_CODE.strip():
         if running(host):
             raise VBAError("Excel needs a small loader add-in in its startup folder: quit Excel and run this again "
@@ -386,7 +315,6 @@ def remove(path):
 
 def unload(host):
     """Idempotent. Leaves nothing for the app to load at its next start, except the Excel loader."""
-    require_mac()
     if running(host) and (host.key != "excel" or is_loaded(host)):
         set_loaded(host, False)
         if host.key == "word":
@@ -397,7 +325,6 @@ end repeat''', ADDIN["word"])
 
 
 def remove_loader(host):
-    require_mac()
     if running(host):
         raise VBAError("quit Excel first")
     return remove(LOADER)
@@ -438,7 +365,7 @@ def open_target(host, path):
     """Make path the active file and return its full name as the app gives it."""
     name = active(host)
     if not same_file(name, path):
-        if path.suffix.lower() in MACRO_TYPES:
+        if path.suffix.lower() in files.MACRO_TYPES:
             raise VBAError(f"{path.name} can hold macros, so opening it may prompt: open it yourself first")
         subprocess.run(["open", "-a", host.app, str(path)], check=True)
         for _ in range(30):
@@ -460,31 +387,9 @@ def new_target(host):
     return name
 
 
-def runner(host, code, macro, args, target, nonce, track=None):
-    """The code with a caller that checks the target, catches errors and reports through a file."""
-    procs = {p.name.lower(): p for p in source.procedures(code) if not p.kind.startswith("property")}
-    proc = procs.get(macro.lower())
-    if not proc:
-        raise VBAError(f"no macro {macro} in the code; there is {', '.join(p.name for p in procs.values())}")
-    given = ", ".join(literal(a) for a in args)
-    call = f"vbaDevOut = {proc.name}({given})" if proc.kind == "function" else f"{proc.name} {given}".rstrip()
-    saved = "/" in target
-    tail = "/" + "/".join(unquote(target).split("/")[-2:]) if saved else ""
-    values = {
-        "runner": RUNNER, "call": call, "active": VBA_ACTIVE[host.key], "tail": literal(tail),
-        "track": TRACK.replace("{onoff}", str(track == "on")) if track else "", "untrack": UNTRACK if track else "",
-        "undo": UNDO[host.key][0], "undone": UNDO[host.key][1],
-        "undocode": UNDO_CODE[host.key].replace("{title}", literal(f"VBA {proc.name}"[:60])),
-        "name": literal("" if saved else target), "result": literal(str(RESULT)), "nonce": literal(nonce),
-    }
-    # in one pass: a value may itself hold braces
-    text = re.sub(r"\{(\w+)\}", lambda m: values[m[1]], RUNNER_CODE)
-    return source.normalize(code).rstrip() + text
-
-
 def run(host, code, macro, args, target, timeout, track=None):
     nonce = files.stamp()
-    load(host, runner(host, code, macro, args, target, nonce, track))
+    load(host, build(host, code, macro, args, target, nonce, RESULT, track))
     RESULT.unlink(missing_ok=True)
     command = f'run VB macro macro name "{MACRO[host.key]}"'
     if host.key == "excel":
@@ -492,7 +397,15 @@ def run(host, code, macro, args, target, timeout, track=None):
     elif host.key == "powerpoint":
         command += " list of parameters {}"
     try:
-        tell(host, command, timeout=timeout)
+        try:
+            tell(host, command, timeout=timeout)
+        except Busy:
+            message = dismiss_vba_error(host)
+            if not message:
+                raise
+            if "hidden module" in message:
+                message += " (Word and PowerPoint say this of any compile error: look for a typo or a name that does not exist)"
+            raise VBAError(f"{macro}: {message}") from None
         if not RESULT.is_file():
             raise VBAError("the macro did not report back")
         lines = RESULT.read_text("ascii", "replace").splitlines()
@@ -504,3 +417,19 @@ def run(host, code, macro, args, target, timeout, track=None):
     if lines[1] != "OK":
         raise VBAError(f"{macro}: {text}")
     return text
+
+
+def prepare(host):
+    """Before the app starts: Excel needs its loader add-in."""
+    if host.key == "excel":
+        ensure_loader(host)
+
+
+def status(host):
+    on = running(host)
+    shown = dialogs(host) if on else ""
+    answer = {"app": host.app, "running": on, "loaded": "unknown" if shown else is_loaded(host),
+              "dev_file": dev_path(host).exists(), "dialog": shown}
+    if host.key == "excel":
+        answer["loader"] = LOADER.exists()
+    return answer

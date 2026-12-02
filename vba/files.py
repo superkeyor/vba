@@ -16,6 +16,12 @@ from pyopenvba import ExcelFile, PowerPointFile, WordFile
 from . import VBAError, source
 
 
+# files that can hold macros: opening one may prompt
+MACRO_TYPES = (
+    ".docm", ".dotm", ".doc", ".dot",
+    ".xlsm", ".xlsb", ".xltm", ".xlam", ".xls", ".xlt", ".xla",
+    ".pptm", ".potm", ".ppsm", ".ppam", ".ppt", ".pot", ".pps", ".ppa",
+)
 STAMP = "%Y%m%d-%H%M%S-%f"
 STAMPED = re.compile(r"(?P<stem>.+)-(?P<stamp>\d{8}-\d{6}-\d{6})(?P<suffix>\.\w+)")
 

@@ -191,14 +191,14 @@ def test_windows_paths_and_process_check(tmp_path, monkeypatch):
             assert files.running(files.HOSTS["word"]) == expected
 
 
-@pytest.mark.parametrize("platform", ["win32", "linux"])
-def test_live_is_refused_elsewhere(platform, monkeypatch):
+@pytest.mark.parametrize("platform, message", [("win32", "not written for Windows yet"), ("linux", "need Microsoft Office")])
+def test_live_is_refused_elsewhere(platform, message, monkeypatch):
     monkeypatch.setattr(sys, "platform", platform)
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("ran something"))
     for host in files.HOSTS.values():
         for action in (lambda: core.load(host, CODE), lambda: core.unload(host), lambda: core.status(host),
                        lambda: core.run_code(host, CODE, "First", new=True)):
-            with pytest.raises(VBAError, match="need a Mac"):
+            with pytest.raises(VBAError, match=message):
                 action()
 
 

@@ -2,10 +2,13 @@
 
 Read `README.md` first. `HELP` in `vba/cli.py` is the only command reference.
 
-- `source.py` handles VBA text, `files.py` Office files, `mac.py` live apps, `core.py` the actions. `cli.py` and `mcp.py` only translate.
+- `source.py` handles VBA text, `files.py` Office files, `runner.py` the VBA that runs code, `core.py` the actions.
+  `live.py` picks the live backend of the platform (`mac.py`; Windows to do). `cli.py` and `mcp.py` only translate.
 - Keep `pyopenvba` the only dependency, pinned exactly. No virtual environment in this folder.
-- Never click a dialog or change a macro security setting. Excel's `open workbook` and `Workbooks.Open` prompt; `AddIns` does not.
-- Test nothing that opens a dialog (a compile error, `MsgBox`): only the user can close it.
+- Never click a dialog or change a macro security setting. The one exception is `mac.dismiss_vba_error`: after a run of ours,
+  a single Microsoft Visual Basic dialog with one button (a compile error), then Run > Reset. Excel's `open workbook` and `Workbooks.Open` prompt; `AddIns` does not.
+- Test nothing that opens another dialog (`MsgBox`, a runtime error with Debug): only the user can close it.
+  Compile errors may be tested live, on new files.
 - Send an app nothing while it shows a dialog or has not answered: Excel quits. All AppleScript goes through `tell`.
 - Never address an add-in by index, or touch one that is not `VBADev` or `VBALoader`: users have their own.
 - PowerPoint: `delete add in` fails, and a qualified macro name loads an unloaded add-in again.
