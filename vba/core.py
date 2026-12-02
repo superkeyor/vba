@@ -8,7 +8,7 @@ import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import Busy, VBAError, files, live, mac, runner, source
+from . import Busy, VBAError, files, library, live, mac, runner, source
 
 
 def get_host(name):
@@ -55,7 +55,9 @@ def dev_source(host):
     return files.home() / "dev" / f"{host.key}.bas"
 
 
-def list_macros(host, file=None):
+def list_macros(host, file=None, library_only=False):
+    if library_only:
+        return {"library": library.macros(host)}
     path = macro_file(host, file)
     with files.Project(host, path) as p:
         return {"file": str(path), "modules": {
@@ -88,6 +90,9 @@ def check_dev(host, code, file=None):
     reserved = [p.name for p in procs if p.name.lower().startswith("vbadev")]
     if reserved:
         raise VBAError(f"names starting with VBADev are used by this tool: {', '.join(reserved)}")
+    taken = [p.name for p in procs if p.name.lower() in library.names(host)]
+    if taken:
+        raise VBAError(f"the tool's library has {', '.join(taken)} (see list --library): rename yours")
     warnings = []
     plain = "\n".join(source.without_comment(line) for line in code.split("\n"))
     for word in ("ThisDocument", "ThisWorkbook", "Me"):
@@ -146,7 +151,7 @@ def run_code(host, code, macro, args=(), doc=None, new=False, in_place=False, ti
         raise VBAError("--track is for word")
     if not 1 <= timeout <= 600:
         raise VBAError("--timeout: 1 to 600")
-    warnings = check_dev(host, code)
+    warnings = check_dev(host, code) if code.strip() else []     # none: a library macro
     # fail on a wrong macro name before anything opens
     runner.build(host, code, macro, args, "", "", "")
     backend = live.backend()
@@ -159,9 +164,13 @@ def run_code(host, code, macro, args=(), doc=None, new=False, in_place=False, ti
 
 def run(host, macro, args=(), **where):
     keep = dev_source(host)
-    if not keep.is_file():
+    if keep.is_file():
+        code = keep.read_text(encoding="utf-8")
+    elif macro.lower() in {m["name"].lower() for m in library.macros(host)}:
+        code = ""
+    else:
         raise VBAError("nothing is loaded: use load first, or exec")
-    return run_code(host, keep.read_text(encoding="utf-8"), macro, args, **where)
+    return run_code(host, code, macro, args, **where)
 
 
 def execute(host, code, macro, args=(), **where):

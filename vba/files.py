@@ -228,24 +228,27 @@ def replace(path, new):
         tmp.unlink(missing_ok=True)
 
 
-def build(host, code, out):
-    """An add-in file with one standard module."""
+def build(host, code, out, more=None):
+    """An add-in file with the code in Module1, and more modules as {name: code}."""
+    modules = {"Module1": code, **(more or {})}
     out = Path(out)
     with tempfile.TemporaryDirectory() as tmp:
         made = Path(tmp) / ("made" + host.created)
         file = host.library.create_new(made)
-        text = code.replace("\r\n", "\n").replace("\n", "\r\n")
-        if "Module1" in file.module_names():
-            file.set_module("Module1", text)
-        else:
-            file.vba_project().add_module("Module1", text)
+        for name, text in modules.items():
+            text = text.replace("\r\n", "\n").replace("\n", "\r\n")
+            if name in file.module_names():
+                file.set_module(name, text)
+            else:
+                file.vba_project().add_module(name, text)
         file.save(made)
         file.close()
         back = host.library(made)
         try:
             problems = list(back.validate())
-            if source.normalize(back.get_module("Module1")).rstrip() != source.normalize(code).rstrip():
-                problems.append("the code does not read back the same (unsupported characters?)")
+            for name, text in modules.items():
+                if source.normalize(back.get_module(name)).rstrip() != source.normalize(text).rstrip():
+                    problems.append(f"{name} does not read back the same (unsupported characters?)")
         finally:
             back.close()
         if problems:

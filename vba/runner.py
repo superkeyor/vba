@@ -7,7 +7,7 @@ where the app allows, turns Track Changes on or off if asked, catches errors and
 import re
 from urllib.parse import unquote
 
-from . import VBAError, source
+from . import VBAError, library, source
 
 RUNNER = "VBADevRun"
 VBA_ACTIVE = {"word": "ActiveDocument", "excel": "ActiveWorkbook", "powerpoint": "ActivePresentation"}
@@ -141,7 +141,8 @@ def build(host, code, macro, args, target, nonce, result, track=None):
 
     target is the full name of the file to run on, or the name of a new one.
     """
-    procs = {p.name.lower(): p for p in source.procedures(code) if not p.kind.startswith("property")}
+    known = source.procedures(code) + [p for p in source.procedures(library.code(host)) if not p.private]
+    procs = {p.name.lower(): p for p in known if not p.kind.startswith("property")}
     proc = procs.get(macro.lower())
     if not proc:
         raise VBAError(f"no macro {macro} in the code; there is {', '.join(p.name for p in procs.values())}")

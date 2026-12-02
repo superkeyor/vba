@@ -10,7 +10,7 @@ HELP = """\
 Read, change, debug and install VBA for Word, Excel and PowerPoint.
 
 Usage:
-    vba APP list [--file FILE]
+    vba APP list [--file FILE] [--library]
     vba APP extract MACRO... [--file FILE] [-o OUT.bas]
     vba APP load CODE.bas
     vba APP run MACRO [ARG...] (--doc DOC | --new) [--track on|off] [--in-place] [--timeout SEC]
@@ -24,7 +24,7 @@ Usage:
     vba mcp
     vba help
     APP             word, excel (xl) or powerpoint (ppt)
-    list            Macros in your macro file
+    list            Macros in your macro file, or with --library the tool's own
     extract         A macro with the procedures it uses, as text to edit
     load            Load the code into the running app as a dev add-in; again to update it
     run             Run a macro of the code given to load; that code stays loaded
@@ -38,6 +38,7 @@ Usage:
     mcp             Serve all the other commands as an MCP server
     help            Show this help
     --file FILE     Macro file (default: Normal.dotm, PERSONAL.XLSB)
+    --library       The tool's own macros, such as VBAReadText, with how to call them
     --doc DOC       Run on this file, opened if needed
     --new           Run on a new blank file, left open
     --track on|off  Word: Track Changes for the run, then as it was (default: as the document has it)
@@ -84,6 +85,8 @@ Notes:
     10. A compile error's message is closed and returned as the error. Any other dialog is reported, never
         clicked, and nothing more is sent to the app until it is gone.
         Seeing it needs the Accessibility permission, so live actions do too.
+    11. The tool's own macros (list --library) are in every dev add-in, and run needs no load for them:
+        vba word run VBAReplaceAll old new --doc t.docx. Code given to load or exec cannot reuse their names.
 
 Example:
     Fix a macro you already have:
@@ -126,7 +129,7 @@ def parser():
         return a
 
     code, macro, args = ("code", {}), ("macro", {}), ("args", {"nargs": "*"})
-    action("list", file=True)
+    action("list", file=True).add_argument("--library", action="store_true")
     action("extract", ("names", {"nargs": "+"}), file=True).add_argument("-o", "--out")
     action("load", code)
     action("run", macro, args, where=True)
@@ -160,7 +163,11 @@ def warn(answer):
 def do(o):
     host = core.get_host(o.app)
     if o.action == "list":
-        answer = core.list_macros(host, o.file)
+        answer = core.list_macros(host, o.file, o.library)
+        if o.library:
+            for m in answer["library"]:
+                print("\n".join([m["usage"], *(f"    {line}" for line in m["about"])]))
+            return
         print(answer["file"])
         for module, procs in answer["modules"].items():
             for p in procs:

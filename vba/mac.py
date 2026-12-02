@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from urllib.parse import unquote
 
-from . import Busy, VBAError, files, source
+from . import Busy, VBAError, files, library, source
 from .files import running
 from .runner import RUNNER, build, decode
 
@@ -295,7 +295,7 @@ def load(host, code):
     path = dev_path(host)
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
-        built = files.build(host, code, Path(tmp) / host.dev)
+        built = files.build(host, code, Path(tmp) / host.dev, {library.MODULE: library.code(host)})
         set_loaded(host, False)
         # a new file moved into place, never one changed under an app that has it open
         part = path.with_name(f".vba-{files.stamp()}.tmp")

@@ -3,7 +3,7 @@
 A backend provides:
     prepare(host)           what the app needs before it starts, such as the Excel loader on a Mac
     start(host)             start the app if it does not run, and fail if it shows a dialog
-    load(host, code)        build the dev add-in from code and load it; returns its path
+    load(host, code)        build the dev add-in from code and the library, and load it; returns its path
     unload(host)            idempotent; whether there was a dev add-in file
     remove_loader(host)     whether there was a loader; one that has none returns False
     new_target(host)        open a new file; returns its name

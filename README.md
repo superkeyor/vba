@@ -5,6 +5,8 @@ Read, change, debug and install VBA for Word, Excel and PowerPoint, from the com
 - Reads and writes the macros inside Office files with [pyOpenVBA](https://pypi.org/project/pyopenvba/). No Office needed.
 - On a Mac, loads changed code into the running app without a restart and runs it on one file.
 - Adds, replaces and removes macros in your macro file: backed up, checked, and only while the app is closed.
+- Comes with tested macros, such as reading a document's text or replacing text in every part of it
+  (`vba APP list --library`).
 
 ## What works where
 
@@ -59,6 +61,7 @@ An app reads an add-in only when it loads it, so each update is unload, replace,
 `exec` reads the code, loads it, runs one macro and unloads. `run` uses the code of the last `load`, not later edits
 to the file, and leaves it loaded.
 Both add a caller to the code that checks the target file, catches errors and returns a function's value.
+The add-in also has a `VBALibrary` module with the tool's own macros, so `run` needs no `load` for those.
 
 ### Where the files go
 

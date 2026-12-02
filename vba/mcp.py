@@ -29,8 +29,8 @@ CODE = {"type": "string", "description": "VBA source of a standard module"}
 
 INSTRUCTIONS = (
     "Runs VBA in the user's own Word, Excel or PowerPoint on a Mac, and changes their macro files. Show the user the "
-    "code before its first run on a real file. Word and PowerPoint change the open file, and each run is one undo "
-    "step. Excel works on a copy because it cannot undo macros, unless in_place. Unload when done. "
+    "code before its first run on a real file. For a task that a macro from list with library does, run that instead. "
+    "Word and PowerPoint change the open file, and each run is one undo step. Excel works on a copy because it cannot undo macros, unless in_place. Unload when done. "
     "Before apply, remove, restore or prune: run it with dry_run, show the user the result, and wait for their OK. "
     "They quit the app themselves. A compile error comes back as the error; any other dialog is reported, never "
     "clicked, for the user to answer. Call help for the workflow and limits."
@@ -48,8 +48,10 @@ TOOLS = {
              {}, [], True, lambda h, a: HELP),
     "status": ("Whether the app runs, the dev add-in is loaded, or a dialog is open.",
                {"app": APP}, ["app"], True, lambda h, a: core.status(h)),
-    "list": ("Macros in the user's macro file.",
-             {"app": APP, "file": FILE}, ["app"], True, lambda h, a: core.list_macros(h, a.get("file"))),
+    "list": ("Macros in the user's macro file, or with library the tool's own, tested ones to run instead of writing code.",
+             {"app": APP, "file": FILE,
+              "library": {"type": "boolean", "description": "The tool's own macros, with how to call them"}},
+             ["app"], True, lambda h, a: core.list_macros(h, a.get("file"), a.get("library", False))),
     "extract": ("Source of macros with the procedures they use.",
                 {"app": APP, "names": NAMES, "file": FILE},
                 ["app", "names"], True, lambda h, a: core.extract(h, a["names"], a.get("file"))),

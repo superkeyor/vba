@@ -37,4 +37,4 @@ source-exclude = [".DS_Store"]
 
 [tool.uv]
 # otherwise uvx keeps running its cached build after the code changes
-cache-keys = [{ file = "pyproject.toml" }, { file = "README.md" }, { file = "vba/**/*.py" }]
+cache-keys = [{ file = "pyproject.toml" }, { file = "README.md" }, { file = "vba/**/*.py" }, { file = "vba/macros/*.bas" }]
