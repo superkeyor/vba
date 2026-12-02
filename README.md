@@ -50,6 +50,11 @@ An Excel file given as `doc` is copied first, unless `in_place`; other files the
 | Excel | `VBADev.xlam` in the Add-Ins folder | A loader add-in in the Excel startup folder |
 | PowerPoint | `VBADev.ppam` in the Add-Ins folder | AppleScript `register add in` |
 
+Excel needs the loader because AppleScript can only open a workbook, which prompts to enable macros.
+`AddIns.Add` does not prompt, but it must run from VBA already inside Excel. The loader is that VBA:
+Excel opens it from the startup folder at launch, so only its first install needs a restart.
+`VBADev.xlam` stays out of the startup folder, so each `load` works without a restart.
+
 An app reads an add-in only when it loads it, so each update is unload, replace, load.
 `exec` reads the code, loads it, runs one macro and unloads. `run` uses the code of the last `load`, not later edits
 to the file, and leaves it loaded.
