@@ -149,6 +149,18 @@ def test_nothing_is_sent_during_a_dialog(monkeypatch):
     assert sent == []
 
 
+def test_nothing_is_sent_during_a_dialog_at_launch(monkeypatch):
+    sent = []
+    monkeypatch.setattr(mac, "running", lambda h: False)
+    monkeypatch.setattr(mac.subprocess, "run", lambda *a, **k: None)
+    monkeypatch.setattr(mac, "time", type("T", (), {"sleep": staticmethod(lambda s: None)}))
+    monkeypatch.setattr(mac, "dialogs", lambda h: "[] Sign in")
+    monkeypatch.setattr(mac, "osa", lambda *a, **k: sent.append(a))
+    with pytest.raises(Busy, match="Sign in"):
+        mac.start(WORD)
+    assert sent == []
+
+
 def test_exec_leaves_a_busy_app_alone(monkeypatch):
     def busy(*a, **k):
         raise Busy("stuck")
@@ -251,7 +263,7 @@ def test_mcp_stream(monkeypatch):
 ])
 def test_compile_error_is_closed_and_reported(monkeypatch, message, reset, after, raised):
     breaks = ["[x [break]] the VBA editor is in break mode"] * 2 if reset else []
-    sent, shown = [], iter(breaks + [after, after])
+    sent, shown = [], iter([""] + breaks + [after, after])     # free before the run
     monkeypatch.setattr(mac, "load", lambda *a: None)
     monkeypatch.setattr(mac, "time", type("T", (), {"sleep": staticmethod(lambda s: None)}))
     monkeypatch.setattr(mac, "dialogs", lambda h: next(shown))

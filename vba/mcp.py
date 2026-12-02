@@ -30,7 +30,8 @@ CODE = {"type": "string", "description": "VBA source of a standard module"}
 INSTRUCTIONS = (
     "Runs VBA in the user's own Word, Excel or PowerPoint on a Mac, and changes their macro files. Show the user the "
     "code before its first run on a real file. For a task that a macro from list with library does, run that instead. "
-    "Word and PowerPoint change the open file, and each run is one undo step. Excel works on a copy because it cannot undo macros, unless in_place. Unload when done. "
+    "Word and PowerPoint change the open file, and each run is one undo step. "
+    "Excel works on a copy because it cannot undo macros, unless in_place. Unload when done. "
     "Before apply, remove, restore or prune: run it with dry_run, show the user the result, and wait for their OK. "
     "They quit the app themselves. A compile error comes back as the error; any other dialog is reported, never "
     "clicked, for the user to answer. Call help for the workflow and limits."
@@ -57,7 +58,8 @@ TOOLS = {
                 ["app", "names"], True, lambda h, a: core.extract(h, a["names"], a.get("file"))),
     "load": ("Load code into the running app as a dev add-in, replacing what was loaded.",
              {"app": APP, "code": CODE}, ["app", "code"], False, lambda h, a: core.load(h, a["code"])),
-    "run": ("Run a macro of the code last given to load, on one file; the code stays loaded. New code: load or exec.",
+    "run": ("Run a macro of the code last given to load, or of the library (list with library), on one file; "
+            "the code stays loaded. New code: load or exec.",
             {"app": APP, **WHERE}, ["app", "macro"], False,
             lambda h, a: core.run(h, a["macro"], a.get("args", []), **where(a))),
     "exec": ("Run a macro of the code given here on one file, in one step: load, run, unload. "

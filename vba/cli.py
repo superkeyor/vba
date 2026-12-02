@@ -27,7 +27,7 @@ Usage:
     list            Macros in your macro file, or with --library the tool's own
     extract         A macro with the procedures it uses, as text to edit
     load            Load the code into the running app as a dev add-in; again to update it
-    run             Run a macro of the code given to load; that code stays loaded
+    run             Run a macro of the code given to load, or of the library; that code stays loaded
     exec            Run a macro of CODE.bas in one step: load, run and unload
     unload          Remove the dev add-in
     apply           Replace or add macros in your macro file from CODE.bas (the app must be closed)

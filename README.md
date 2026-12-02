@@ -97,8 +97,9 @@ After the app restarts, Word and Excel load an add-in that was not unloaded; Pow
 ## Limits
 
 - Code that does not compile opens the VBA editor's message. The tool presses its OK, leaves break mode with
-  Run > Reset (Excel), and returns the message as the error. Excel names the error, such as "Syntax error";
-  Word and PowerPoint only say "Compile error in hidden module". Neither says which line.
+  Run > Reset (Excel, which comes to the front for it), and returns the message as the error.
+  Excel names the error, such as "Syntax error"; Word and PowerPoint only say "Compile error in hidden module".
+  Neither says which line.
   Some code that does not compile opens none, and the run fails with "the macro did not report back".
 - Any other dialog, such as a `MsgBox`, you answer. Until then the tool sends the app nothing,
   because Excel quits on a command sent during a dialog.

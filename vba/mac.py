@@ -73,7 +73,10 @@ def osa(script, *args, timeout=30):
 
 
 def dialogs(host):
-    """Text of the dialogs the app shows, and break mode, which blocks it as well. Needs the Accessibility permission of whatever runs this."""
+    """Text of the dialogs the app shows, and break mode, which blocks it as well.
+
+    Needs the Accessibility permission of whatever runs this.
+    """
     script = '''on run argv
 tell application "System Events" to tell process (item 1 of argv)
     set o to ""
@@ -200,10 +203,12 @@ def start(host):
         subprocess.run(["open", "-a", host.app], check=True)
         for _ in range(30):
             time.sleep(1)
-            try:
+            try:                # nothing to the app while it shows a dialog at launch: check_free reports it
+                if dialogs(host):
+                    break
                 osa(f'tell application "{host.app}" to get name', timeout=5)
                 break
-            except (VBAError, TimeoutError):
+            except (VBAError, TimeoutError):     # not ready yet
                 pass
         time.sleep(4)
     check_free(host)
@@ -396,6 +401,7 @@ def run(host, code, macro, args, target, timeout, track=None):
         command = f'run VB macro "{MACRO[host.key]}"'
     elif host.key == "powerpoint":
         command += " list of parameters {}"
+    check_free(host)        # so that a dialog seen below comes from this run
     try:
         try:
             tell(host, command, timeout=timeout)
@@ -404,7 +410,8 @@ def run(host, code, macro, args, target, timeout, track=None):
             if not message:
                 raise
             if "hidden module" in message:
-                message += " (Word and PowerPoint say this of any compile error: look for a typo or a name that does not exist)"
+                message += (" (Word and PowerPoint say this of any compile error: "
+                            "look for a typo or a name that does not exist)")
             raise VBAError(f"{macro}: {message}") from None
         if not RESULT.is_file():
             raise VBAError("the macro did not report back")

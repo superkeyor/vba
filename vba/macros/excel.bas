@@ -1,7 +1,7 @@
 ' A range as lines of tab-separated cells. The first line gives its address and size.
 ' address: such as "A1:D20" or "Sheet2!B2:C9"; "" for the used range of the active sheet.
 ' what: "text" as shown (also #### when too narrow), "value", or "formula" (the value where there is none).
-' At most 5000 cells, from the top.
+' At most 5000 cells, from the top left.
 Public Function VBAReadRange(Optional ByVal address As String = "", Optional ByVal what As String = "text") As String
     Dim r As Range
     Dim c As Range
@@ -25,10 +25,16 @@ Public Function VBAReadRange(Optional ByVal address As String = "", Optional ByV
     cols = r.Columns.Count
     rows = r.Rows.Count
     out = r.Worksheet.Name & "!" & r.Address(False, False) & vbTab & rows & " rows" & vbTab & cols & " columns"
-    If rows * cols > 5000 Then
-        rows = 5000 \ cols
-        If rows < 1 Then rows = 1
-        out = out & vbTab & "first " & rows & " rows"
+    ' as Double: a whole sheet has more cells than a Long holds
+    If CDbl(rows) * cols > 5000 Then
+        If cols > 5000 Then
+            cols = 5000
+            out = out & vbTab & "first " & cols & " columns"
+        End If
+        If rows > 5000 \ cols Then
+            rows = 5000 \ cols
+            out = out & vbTab & "first " & rows & " rows"
+        End If
     End If
     For i = 1 To rows
         rowText = ""

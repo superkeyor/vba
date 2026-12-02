@@ -10,7 +10,8 @@ Read `README.md` first. `HELP` in `vba/cli.py` is the only command reference.
   Excel's `open workbook` and `Workbooks.Open` prompt; `AddIns` does not.
 - Test nothing that opens another dialog (`MsgBox`, a runtime error with Debug): only the user can close it.
   Compile errors may be tested live, on new files.
-- Send an app nothing while it shows a dialog or has not answered: Excel quits. All AppleScript goes through `tell`.
+- Send an app nothing while it shows a dialog or has not answered: Excel quits. All AppleScript to the app goes
+  through `tell`; System Events scripts only read windows, except in `mac.dismiss_vba_error`.
 - Never address an add-in by index, or touch one that is not `VBADev` or `VBALoader`: users have their own.
 - PowerPoint: `delete add in` fails, and a qualified macro name loads an unloaded add-in again.
 - Backups never go beside the original: Excel opens everything in its startup folder.
