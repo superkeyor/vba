@@ -153,9 +153,12 @@ From the project folder, without bytecode files (the folder may sync) or uv's bu
 ```bash
 # the tests
 PYTHONDONTWRITEBYTECODE=1 uv run -q --no-project --with-editable . --with pytest pytest -p no:cacheprovider
-# the command line of this checkout, with every edit (uvx --from runs a cached build)
+# the command line of this checkout, here
 PYTHONDONTWRITEBYTECODE=1 uv run -q --no-project --with-editable . vba word --help
 ```
+
+From any folder, `uvx -q --from /path/to/vba vba` runs the checkout too: the `cache-keys` in `pyproject.toml` make
+uv rebuild it after each change to the code, and it runs from uv's cache, so it writes nothing here.
 
 ## Publish
 
