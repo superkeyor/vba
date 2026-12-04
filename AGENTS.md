@@ -2,6 +2,9 @@
 
 Read `README.md` first. `HELP` in `vba/cli.py` is the only command reference.
 Run the tests and this checkout's command line only as README's Test section shows.
+After every change to `vba/`, `tests/` or `pyproject.toml`, run the tests before calling the work done, and fix
+what fails: `publish.sh` does not run them. A change to `mac.py` also needs a live check of the changed path in the
+real app, on generated files in the work folder, with this checkout's command line.
 Leave the version in `pyproject.toml` alone: `publish.sh` bumps it.
 
 - `source.py` handles VBA text, `files.py` Office files, `runner.py` the VBA that runs code, `core.py` the actions.
@@ -18,12 +21,20 @@ Leave the version in `pyproject.toml` alone: `publish.sh` bumps it.
 - Send an app nothing while it shows a dialog or has not answered: Excel quits. All AppleScript to the app goes
   through `tell`; System Events scripts only read windows, except in `mac.close_messages`.
 - Never address an add-in by index, or touch one that is not `VBADev` or `VBALoader`: users have their own.
+  One exception, `mac.drop_broken`: a Word entry for `VBADev.dotm` without its file refuses every command by name
+  (error -10006), so it is deleted by the position where `mac.FIND` saw it, checked again to name `VBADev.dotm`.
+- Word ignores `delete add in` while a document protected for forms is open: `mac.refuse_forms` stops load and
+  unload then, and unload deletes the file only once Word has let go of the entry.
+- AppleScript: loop over an app's collections by number (`repeat with i from 1 to (count workbooks)`), never
+  `repeat with w in workbooks`: Word fails on documents, and Excel on workbooks (error -50, at least while only
+  a hidden workbook is open). Avoid variable names that are the app's own terms (`found` is Word's).
 - PowerPoint: `delete add in` fails, and a qualified macro name loads an unloaded add-in again.
 - Backups never go beside the original: Excel opens everything in its startup folder.
 - MCP mirrors the command line: a command or option goes in both.
 - Tests use generated files only. Never test on the user's macro files or documents; copy them first.
   `tests/conftest.py` moves the Office folder into each test's own and refuses real AppleScript and the real
-  Office folder: publish.sh runs the tests, so either would make macOS ask Publish.app for a permission.
+  Office folder: the tests run after every change, while the user works, so either would drive their apps or make
+  macOS ask the program running the tests for a permission.
 - No personal paths or macros in this package.
 - Library macros (`vba/macros/APP.bas`, see `library.py`): add one only for a task that generated code keeps getting
   wrong or that comes up often. Public names `VBA...`, private `VBALib...`; arguments `As String`, returning text;

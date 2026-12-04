@@ -285,6 +285,81 @@ def ensure_loader(host):
         raise VBAError("Excel has not loaded the loader add-in: quit Excel and run this again") from None
 
 
+# Word and PowerPoint: our add-in among the app's own list, and where. An entry whose file is gone may still
+# give its name but no other property, or give nothing and only be named in AppleScript's error.
+FIND = """repeat with i from 1 to (count add ins)
+set vbaName to ""
+try
+set vbaName to name of add in i
+on error e
+if e contains ("\\"" & (item 1 of argv) & "\\"") then return "broken " & i
+end try
+if vbaName is (item 1 of argv) then
+try
+get ({flag} of add in i) as text
+return "ok " & i
+on error
+return "broken " & i
+end try
+end if
+end repeat
+return "none 0\""""
+FORMS = "allow only form fields"
+
+
+def entry(host):
+    """("ok" | "broken" | "none", its position in the app's list or 0). In Word an entry whose file is gone is
+    broken even while it still answers: Word then refuses to change or delete it by name. PowerPoint keeps
+    such an entry after every run (it cannot delete add-ins) and handles it."""
+    state, position = tell(host, FIND.replace("{flag}", FLAG[host.key]), ADDIN[host.key]).split()
+    if state == "ok" and host.key == "word" and not dev_path(host).exists():
+        state = "broken"
+    return state, int(position)
+
+
+def forms_protected(host):
+    """Names of the open Word documents protected for filling in forms."""
+    if host.key != "word":
+        return []
+    # not "found" or "names": Word's own terms
+    names = tell(host, f"""set vbaForms to ""
+repeat with i from 1 to (count documents)
+if ((protection type of document i) as text) is "{FORMS}" then set vbaForms to vbaForms & (name of document i) & linefeed
+end repeat
+return vbaForms""")
+    return [n for n in names.splitlines() if n]
+
+
+def refuse_forms(host, doing):
+    """Word ignores removing an add-in while a document protected for forms is open: the entry would stay,
+    without its file, and break every later command."""
+    names = forms_protected(host)
+    if names:
+        raise VBAError(f"Word cannot {doing} while a document protected for filling in forms is open: "
+                       f"{', '.join(names)}. Close it, or remove its protection (Review > Restrict Editing > "
+                       "Stop Protection), then run this again; to run a macro on such a document, use an "
+                       "unprotected copy")
+
+
+def drop_broken(host, position):
+    """Delete an entry for our add-in whose file is gone. Word refuses it by name, so it goes by the position
+    where FIND saw it, checked again to hold our add-in first."""
+    if host.key != "word":
+        raise VBAError(f"{host.app} lists {ADDIN[host.key]} without its file: remove it in Tools > Add-ins")
+    refuse_forms(host, "remove a broken add-in entry")
+    tell(host, """set vbaName to ""
+try
+set vbaName to name of add in (item 1 of argv as integer)
+on error e
+set vbaName to e
+end try
+if vbaName is (item 2 of argv) or vbaName contains ("\\"" & (item 2 of argv) & "\\"") then
+delete add in (item 1 of argv as integer)
+end if""", str(position), ADDIN[host.key])
+    if entry(host)[0] == "broken":
+        raise VBAError(f"Word kept a broken entry for {ADDIN[host.key]}: quit Word, start it, and run this again")
+
+
 def is_loaded(host):
     if not running(host):
         return False
@@ -295,11 +370,9 @@ def is_loaded(host):
             raise
         except VBAError:    # no loader
             return False
-    flag = FLAG[host.key]
-    return tell(host, f'''repeat with i from 1 to (count add ins)
-if name of add in i is (item 1 of argv) then return ({flag} of add in i) as text
-end repeat
-return "false"''', ADDIN[host.key]) == "true"
+    if entry(host)[0] != "ok":
+        return False
+    return tell(host, f'return ({FLAG[host.key]} of add in (item 1 of argv)) as text', ADDIN[host.key]) == "true"
 
 
 def set_loaded(host, on):
@@ -310,11 +383,11 @@ def set_loaded(host, on):
             raise VBAError(f"Excel: {answer}")
         return
     flag, name = FLAG[host.key], ADDIN[host.key]
-    listed = tell(host, '''repeat with i from 1 to (count add ins)
-if name of add in i is (item 1 of argv) then return "yes"
-end repeat
-return "no"''', name)
-    if listed == "yes":
+    state, position = entry(host)
+    if state == "broken":
+        drop_broken(host, position)
+        state = "none"
+    if state == "ok":
         tell(host, f'set {flag} of add in (item 1 of argv) to {"true" if on else "false"}', name)
     elif on and host.key == "word":
         tell(host, 'add addin file name (item 1 of argv) install true', path)
@@ -332,6 +405,7 @@ def load(host, code):
             raise VBAError("Excel has no open workbook, and needs one to load an add-in: open any workbook first")
     else:
         start(host)
+        refuse_forms(host, "load and later remove the add-in")
     path = dev_path(host)
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
@@ -354,13 +428,24 @@ def remove(path):
 
 
 def unload(host):
-    """Idempotent. Leaves nothing for the app to load at its next start, except the Excel loader."""
-    if running(host) and (host.key != "excel" or is_loaded(host)):
+    """Idempotent. Leaves nothing for the app to load at its next start, except the Excel loader.
+
+    Word: its entry goes first, loaded or not, and the file only once the entry is gone: an entry left
+    without its file breaks every later command, so if Word keeps the entry, the file stays too.
+    """
+    if running(host) and host.key == "word":
+        state, position = entry(host)
+        if state != "none":
+            refuse_forms(host, "remove the add-in")
+        if state == "broken":
+            drop_broken(host, position)
+        elif state == "ok":
+            tell(host, 'set installed of add in (item 1 of argv) to false\ndelete add in (item 1 of argv)', ADDIN["word"])
+            if entry(host)[0] != "none":
+                raise VBAError(f"Word kept its entry for {ADDIN['word']}, so its file stays: "
+                               "quit Word, start it, and run unload again")
+    elif running(host) and (host.key != "excel" or is_loaded(host)):
         set_loaded(host, False)
-        if host.key == "word":
-            tell(host, '''repeat with i from (count add ins) to 1 by -1
-if name of add in i is (item 1 of argv) then delete add in i
-end repeat''', ADDIN["word"])
     return remove(dev_path(host))
 
 
@@ -433,9 +518,11 @@ def bring_open_workbook(host, path):
     Excel knows a OneDrive workbook by its web address, and opening its local path again would open a second
     one, which Excel refuses with a dialog. So does any other workbook of the same name.
     """
+    # by number: "repeat with w in workbooks" fails with error -50, at least while only a hidden
+    # workbook such as PERSONAL.XLSB is open
     listed = tell(host, '''set o to ""
-repeat with w in workbooks
-set o to o & (name of w) & tab & (full name of w) & linefeed
+repeat with i from 1 to (count workbooks)
+set o to o & (name of workbook i) & tab & (full name of workbook i) & linefeed
 end repeat
 return o''')
     for line in filter(None, listed.split("\n")):
@@ -574,6 +661,9 @@ def status(host):
     shown = dialogs(host) if on else ""
     answer = {"app": host.app, "running": on, "loaded": "unknown" if shown else is_loaded(host),
               "dev_file": dev_path(host).exists(), "dialog": shown, "work_files": str(FILES)}
+    if host.key == "word" and on and not shown:
+        answer["broken_entry"] = entry(host)[0] == "broken"
+        answer["forms_protected"] = forms_protected(host)
     if host.key == "excel":
         answer["loader"] = LOADER.exists()
     return answer

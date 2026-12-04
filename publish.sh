@@ -2,18 +2,19 @@
 
 usage() {
     cat <<'HELP'
-Test, build, and publish vba to PyPI using uv, then push to GitHub.
+Build and publish vba to PyPI using uv, then push to GitHub.
 
 Usage:
     bash publish.sh [-n]
-    -n, --dry-run    Check, test, and build only; nothing is changed or uploaded.
+    -n, --dry-run    Check and build only; nothing is changed or uploaded.
     -h, --help       Show this help and exit.
 
 Notes:
     1. Bumps the version with legacy rollover (0.1.9 -> 0.2.0), and publishes a fresh
        sdist and universal wheel.
     2. Uses UV_PUBLISH_TOKEN, otherwise ~/.pypirc [pypi] token credentials.
-    3. Before uploading, requires the tests to pass and main to contain origin/main.
+    3. Before uploading, requires main to contain origin/main. It runs no tests: they run each time
+       the code changes (see AGENTS.md).
     4. After upload, stages all changes, commits, pushes origin/main over SSH, and runs the
        published version once. Requires uv and Git.
     5. Publish.app runs this script without options: a double-click is a real release.
@@ -73,9 +74,6 @@ if ! git merge-base --is-ancestor origin/main HEAD; then
     printf 'origin/main has commits that are not here: pull first; nothing was released.\n' >&2
     exit 1
 fi
-
-stage="testing"
-uv run --no-project --with-editable . --with pytest pytest -q -p no:cacheprovider
 
 stage="preparing, building, or uploading the release"
 uv run --no-project --python '>=3.11' "$csd/scripts/publish.py" "${dry[@]}"

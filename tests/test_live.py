@@ -626,3 +626,102 @@ def test_open_closes_the_message_it_causes(monkeypatch, tmp_path):
 def test_backend(monkeypatch):
     monkeypatch.setattr(sys, "platform", "darwin")
     assert live.backend() is mac
+
+
+# --- Word: a document protected for forms, and an add-in entry left without its file -------------------
+
+def word_app(monkeypatch, answers):
+    """Word that runs, answering each AppleScript body by the first key it contains; records what was sent."""
+    sent = []
+
+    def tell(host, body, *args, **k):
+        sent.append((body, args))
+        for key, answer in answers.items():
+            if key in body:
+                return answer.pop(0) if isinstance(answer, list) else answer
+        return ""
+    monkeypatch.setattr(mac, "tell", tell)
+    monkeypatch.setattr(mac, "running", lambda host: True)
+    monkeypatch.setattr(mac, "start", lambda host: None)
+    return sent
+
+
+def test_word_refuses_to_load_while_a_form_is_open(monkeypatch):
+    sent = word_app(monkeypatch, {mac.FORMS: "Form.docx\n"})
+    with pytest.raises(VBAError, match="protected for filling in forms is open: Form.docx"):
+        mac.load(WORD, CODE)
+    assert not any("add addin" in body for body, _ in sent)
+    assert not mac.dev_path(WORD).exists()
+
+
+def test_word_unload_removes_the_entry_even_when_not_installed(monkeypatch):
+    mac.dev_path(WORD).parent.mkdir(parents=True)
+    mac.dev_path(WORD).touch()
+    sent = word_app(monkeypatch, {"if vbaName is": ["ok 1", "none 0"], mac.FORMS: ""})
+    assert mac.unload(WORD) is True
+    assert any("delete add in (item 1 of argv)" in body for body, _ in sent)
+    assert not mac.dev_path(WORD).exists()
+
+
+def test_word_unload_keeps_the_file_when_word_keeps_the_entry(monkeypatch):
+    mac.dev_path(WORD).parent.mkdir(parents=True)
+    mac.dev_path(WORD).touch()
+    word_app(monkeypatch, {"if vbaName is": "ok 1", mac.FORMS: ""})
+    with pytest.raises(VBAError, match="kept its entry"):
+        mac.unload(WORD)
+    assert mac.dev_path(WORD).exists()       # an entry without its file would break every later command
+
+
+def test_word_unload_waits_while_a_form_is_open(monkeypatch):
+    mac.dev_path(WORD).parent.mkdir(parents=True)
+    mac.dev_path(WORD).touch()
+    sent = word_app(monkeypatch, {"if vbaName is": "ok 1", mac.FORMS: "Form.docx\n"})
+    with pytest.raises(VBAError, match="Form.docx"):
+        mac.unload(WORD)
+    assert mac.dev_path(WORD).exists()
+    assert not any("delete add in" in body for body, _ in sent)
+
+
+def test_word_drops_a_broken_entry_by_the_position_it_was_seen(monkeypatch):
+    sent = word_app(monkeypatch, {"if vbaName is (item 1": ["broken 2", "none 0"], mac.FORMS: ""})
+    assert mac.unload(WORD) is False
+    drop = [(body, args) for body, args in sent if "delete add in (item 1 of argv as integer)" in body]
+    assert drop and drop[0][1] == ("2", "VBADev.dotm")
+    assert 'contains ("\\"" & (item 2 of argv)' in drop[0][0]    # checked again before the delete
+
+
+def test_word_says_when_it_keeps_a_broken_entry(monkeypatch):
+    word_app(monkeypatch, {"if vbaName is (item 1": "broken 1", mac.FORMS: ""})
+    with pytest.raises(VBAError, match="kept a broken entry"):
+        mac.unload(WORD)
+
+
+def test_find_names_our_entry_only():
+    assert "if vbaName is (item 1 of argv) then" in mac.FIND
+    assert 'e contains ("\\"" & (item 1 of argv) & "\\"")' in mac.FIND
+    assert "get ({flag} of add in i) as text" in mac.FIND        # an entry that gives its name but nothing else
+    assert mac.FIND.rstrip().endswith('return "none 0"')
+
+
+def test_word_entry_without_its_file_is_broken(monkeypatch):
+    sent = word_app(monkeypatch, {"if vbaName is (item 1": ["ok 3", "none 0"], mac.FORMS: ""})
+    assert not mac.dev_path(WORD).exists()
+    assert mac.unload(WORD) is False
+    drop = [args for body, args in sent if "delete add in (item 1 of argv as integer)" in body]
+    assert drop == [("3", "VBADev.dotm")]
+
+
+def test_word_status_reports_a_broken_entry_and_forms(monkeypatch):
+    word_app(monkeypatch, {"if vbaName is (item 1": "broken 1", mac.FORMS: "A.docx\nB.docx\n"})
+    monkeypatch.setattr(mac, "dialogs", lambda host: "")
+    answer = mac.status(WORD)
+    assert answer["broken_entry"] is True and answer["forms_protected"] == ["A.docx", "B.docx"]
+    assert answer["loaded"] is False
+
+
+def test_powerpoint_entry_without_its_file_is_its_normal_state(monkeypatch):
+    ppt = files.HOSTS["powerpoint"]
+    sent = word_app(monkeypatch, {"if vbaName is (item 1": "ok 2", "loaded of add in": "false"})
+    assert mac.entry(ppt) == ("ok", 2) and not mac.dev_path(ppt).exists()
+    assert mac.is_loaded(ppt) is False
+    assert not any("delete add in" in body for body, _ in sent)

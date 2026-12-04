@@ -126,6 +126,10 @@ Notes:
         compiles that module, so it also checks it. Word on a Mac: a Function with arguments works only by its
         plain name, Application.Run("URLEncode", "a b"); "Normal.ThisDocument.URLEncode" fails with error 438.
         A Sub works either way.
+    16. Word: while a document protected for filling in forms is open, nothing runs (load, run, exec), as Word
+        would keep the add-in without its file and refuse every later command: close the form or unprotect it
+        first, and work on an unprotected copy. status lists such documents, and an add-in entry left broken,
+        which the next load or unload removes.
 
 Example:
     Fix a macro you already have:
