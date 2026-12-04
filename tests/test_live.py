@@ -458,6 +458,32 @@ def test_message_is_closed_while_the_macro_runs(monkeypatch, tmp_path):
     assert mac.run(WORD, CODE, "Name", [], "Document1", 600) == ("done", ["Error 6: Overflow"])
 
 
+def test_compile_error_closed_during_the_run_says_the_macro_did_not_finish(monkeypatch, tmp_path):
+    """As Word does: its compile error is closed while the command waits, which then fails with its own error."""
+    gone = threading.Event()
+    monkeypatch.setattr(mac, "RESULT", tmp_path / "result.txt")
+    monkeypatch.setattr(mac, "POLL", 0.01)
+    monkeypatch.setattr(mac, "load", lambda *a: None)
+    monkeypatch.setattr(mac, "time", NOSLEEP)
+    monkeypatch.setattr(mac, "dialogs", lambda h: "")
+
+    def tell(*a, **k):
+        assert gone.wait(5)
+        raise VBAError("Microsoft Word got an error: Can’t continue run VB macro. (-1708)")
+    monkeypatch.setattr(mac, "tell", tell)
+
+    def osa(script, *a, **k):
+        if script == mac.CLOSE and not gone.is_set():
+            gone.set()
+            return "Compile error in hidden module: 'Module1'."
+        return ""
+    monkeypatch.setattr(mac, "osa", osa)
+    with pytest.raises(VBAError) as e:
+        mac.run(WORD, CODE, "Name", [], "Document1", 600)
+    assert str(e.value).startswith("Name: did not finish\nthe tool closed Microsoft Word's message: Compile error")
+    assert "of any compile error" in str(e.value) and "Can’t continue" not in str(e.value)
+
+
 def test_a_dialog_with_a_choice_during_the_run_is_reported_with_what_was_closed(monkeypatch, tmp_path):
     release = threading.Event()
     monkeypatch.setattr(mac, "RESULT", tmp_path / "result.txt")

@@ -527,14 +527,12 @@ def run(host, code, macro, args, target, timeout, track=None, snapshot=""):
     check_free(host)        # so that a dialog seen below comes from this run
     try:
         closed, error = watched(host, command, timeout)
-        if error and not isinstance(error, Busy):
-            if closed:
-                raise VBAError(f"{error}{closed_note(host, closed)}") from None
-            raise error
-        if error:
+        if isinstance(error, Busy):
             closed += close_messages(host)
-            if not closed:
-                raise error
+        # once a message was closed, the app's own error says little ("Can't continue run VB macro" after a
+        # compile error): what the macro reported, or that it did not finish, is the answer below
+        if error and not closed:
+            raise error
         if closed and not RESULT.is_file():
             # after a message such as a MsgBox the macro goes on; after a compile error it never ran
             for _ in range(5):
