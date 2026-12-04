@@ -87,16 +87,17 @@ TOOLS = {
     "unload": ("Remove the dev add-in.",
                {"app": APP, "loader": {"type": "boolean", "description": "Excel, closed: also remove the loader add-in"}},
                ["app"], False, lambda h, a: core.unload(h, a.get("loader", False))),
-    "apply": ("Replace or add macros in the user's macro file. The app must be closed. Backs up first.",
+    "apply": (("Replace or add macros in the user's macro file. Not while the app may have the file open "
+               "(help, note 8). Backs up first."),
               {"app": APP, "code": CODE, "code_file": CODE_FILE, "file": FILE, "module": MODULE, "dry_run": DRY_RUN},
               ["app"], False,
               lambda h, a: core.apply(h, code_of(a), a.get("file"), a.get("module"), a.get("dry_run", False))),
     "remove": ("Delete macros, or module-level declarations such as a Type or a Const, from the user's macro file. "
-               "The app must be closed. Backs up first.",
+               "Not while the app may have the file open (help, note 8). Backs up first.",
                {"app": APP, "names": NAMES, "file": FILE, "module": MODULE, "dry_run": DRY_RUN}, ["app", "names"], False,
                lambda h, a: core.remove(h, a["names"], a.get("file"), a.get("module"), a.get("dry_run", False))),
     "restore": ("List the backups of the user's macro file, or put one back as the whole file. "
-                "The app must be closed to put one back. Backs up first.",
+                "Puts one back only while the app cannot have the file open (help, note 8). Backs up first.",
                 {"app": APP, "backup": {"type": "string", "description": "Name from the list; leave out to list"},
                  "file": FILE, "dry_run": DRY_RUN}, ["app"], False,
                 lambda h, a: core.restore(h, a.get("backup"), a.get("file"), a.get("dry_run", False))),

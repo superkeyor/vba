@@ -53,12 +53,45 @@ def test_powerpoint_source_and_addin_stay_in_step(tmp_path):
 
 
 def test_apply_refuses_while_the_app_runs(tmp_path, monkeypatch):
-    host, path = make("word", tmp_path)
+    host, path = make("word", tmp_path)      # a template: Word may have it loaded from anywhere
     before = path.read_bytes()
     monkeypatch.setattr(files, "running", lambda h: True)
-    with pytest.raises(VBAError, match="quit Microsoft Word"):
+    with pytest.raises(VBAError, match="quit Microsoft Word first: it may have mine.dotm open"):
         core.apply(host, NEW, path)
     assert path.read_bytes() == before
+
+
+def document(tmp_path, folder=None):
+    """A Word document with macros, which Word only has open with a lock file beside it."""
+    host, template = make("word", tmp_path)
+    path = (folder or tmp_path) / "Long name.docm"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    files.retype(template, path, *reversed(host.retype))
+    return host, path
+
+
+def test_a_document_the_running_app_does_not_hold_can_change(tmp_path, monkeypatch):
+    host, path = document(tmp_path)
+    monkeypatch.setattr(files, "running", lambda h: True)
+    assert core.apply(host, NEW, path)["files"][0]["changed"]
+
+
+@pytest.mark.parametrize("why", ["lock", "short lock", "macro file", "office folder"])
+def test_a_document_the_running_app_may_hold_is_refused(tmp_path, monkeypatch, why):
+    host, path = document(tmp_path, files.OFFICE / "x" if why == "office folder" else None)
+    if why == "lock":
+        path.with_name("~$" + path.name).touch()
+    if why == "short lock":                  # Word drops the first two letters of a long name
+        path.with_name("~$" + path.name[2:]).touch()
+    if why == "macro file":
+        monkeypatch.setenv("VBA_WORD_FILE", str(path))
+    monkeypatch.setattr(files, "running", lambda h: True)
+    before = path.read_bytes()
+    with pytest.raises(VBAError, match="quit Microsoft Word first: it may have Long name.docm open"):
+        core.apply(host, NEW, path)
+    assert path.read_bytes() == before
+    monkeypatch.setattr(files, "running", lambda h: False)
+    assert core.apply(host, NEW, path)["files"][0]["changed"]
 
 
 def test_bad_files(tmp_path):

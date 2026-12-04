@@ -151,13 +151,36 @@ def test_merge_adds():
 
 @pytest.mark.parametrize("code, message", [
     ("Private Const LIMIT = 4\nSub A()\nEnd Sub", "declared differently"),
-    ("Type T\n    a As Long\nEnd Type\nSub A()\nEnd Sub", "VBA editor first"),
+    ("#If Mac Then\nPrivate Const S = 1\n#End If\nSub A()\nEnd Sub", "VBA editor first"),
+    ("Option Compare Text\nSub A()\nEnd Sub", "VBA editor first"),
+    ("Private Type LIMIT\n    a As Long\nEnd Type\nSub A()\nEnd Sub", "declared differently"),
     ("Sub A()\nEnd Sub\nSub a()\nEnd Sub", "twice"),
     ("' nothing", "no procedure"),
 ])
 def test_merge_refuses(code, message):
     with pytest.raises(VBAError, match=message):
         source.merge(MODULE, code)
+
+
+def test_merge_adds_a_type_whole_and_keeps_one_that_is_there():
+    target = "Option Explicit\nPrivate Type Pair\n    a As Long ' first\nEnd Type\n\nSub A()\nEnd Sub\n"
+    new = ("Private Enum Color\n    Red = 1\nEnd Enum\nPrivate Type Pair\n    a   As Long\nEnd Type\n"
+           "Sub B()\n    Dim c As Color\nEnd Sub\n")
+    text, _, added = source.merge(target, new)
+    # Color is new, so it comes whole; Pair is the same code, its comment and spacing aside
+    assert added == ["B"] and text == ("Option Explicit\nPrivate Type Pair\n    a As Long ' first\nEnd Type\n\n"
+                                       "Private Enum Color\n    Red = 1\nEnd Enum\n\nSub A()\nEnd Sub\n\n"
+                                       "Sub B()\n    Dim c As Color\nEnd Sub\n")
+    with pytest.raises(VBAError, match="already declared differently: Private Type Pair"):
+        source.merge(target, "Private Type Pair\n    b As Long\nEnd Type\nSub B()\nEnd Sub\n")
+
+
+def test_declarations_that_share_a_line():
+    text = 'Const A = 1: Const B = "x:y"\nPrivate C As Long\nSub S()\nEnd Sub\n'
+    assert [d.names for d in source.declared(text)] == [("A", "B"), ("C",)]
+    with pytest.raises(VBAError, match="declares A, B: remove them together"):
+        source.remove(text, ["A"])
+    assert source.remove(text, ["a", "b"])[0] == "Private C As Long\nSub S()\nEnd Sub\n"
 
 
 @pytest.mark.parametrize("name, auto", [

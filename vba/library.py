@@ -26,7 +26,7 @@ def macros(host):
     for p in source.procedures(text):
         if p.private:
             continue
-        about = [line.strip().lstrip("'").strip() for line in lines[source.above_comments(lines, p.start):p.start]]
+        about = [line.strip().lstrip("'").strip() for line in source.comments_of(lines, p)]
         found.append({"name": p.name, "usage": usage(p), "about": about})
     return found
 

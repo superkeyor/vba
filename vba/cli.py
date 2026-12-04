@@ -30,10 +30,11 @@ Usage:
     run             Run a macro of the code given to load, or of the library; that code stays loaded
     exec            Run a macro of CODE.bas in one step: load, run and unload
     unload          Remove the dev add-in
-    apply           Replace or add macros in your macro file from CODE.bas (the app must be closed)
+    apply           Replace or add macros in your macro file from CODE.bas (not while the app may have it
+                    open, note 8)
     remove          Delete macros, or module-level declarations such as a Type or a Const, from your macro file
-                    (the app must be closed)
-    restore         List the backups of your macro file, or put one back (then the app must be closed)
+                    (note 8)
+    restore         List the backups of your macro file, or put one back (note 8)
     status          Whether the app runs, the add-in is loaded, or a dialog is open
     prune           Permanently delete this tool's old backups, Excel snapshots and files for macros; your
                     macros are not touched
@@ -83,10 +84,17 @@ Notes:
        It never deletes one: after renaming a macro, remove the old name.
        The comments right above a procedure in CODE.bas come with it and replace the old ones; a procedure
        without any keeps the old ones. extract gives those comments too.
+       Declarations the file lacks, Type and Enum blocks too, are added above its first procedure; one that
+       would declare a name again differently, and #If and Option lines, are refused: change those in the editor.
        remove takes procedures and module-level declarations (Type, Enum, Const, variables, Declare), with the
-       comments right above them, and names what still uses them.
+       comments right above them, and names what still uses them. A line that declares several names
+       (Dim a, b or Const A = 1: Const B = 2) goes only with all of them.
     8. apply and remove back up, check the result, then swap the file in one step. Undo is restore, which puts back
        the whole file, not only the macros, and backs up the current one first.
+       None of them writes while the app runs and may have the file open: your macro file, any template or
+       add-in (.dotm, .xlam, .ppam and the like, which the app loads from anywhere without a lock file), a file
+       in Office's own folders, or a document with the app's lock file beside it (~$ and its name). Any other
+       file they change while the app runs. A dry run works either way.
     9. The tool's folders: work-files/ (note 12), excel-snapshots/ (note 4), macro-archives/ (backups of macro
        files, note 8) and loaded-code/ (the source of what is loaded). prune deletes what is old in the first
        three, but keeps the newest snapshot and backup of each file name and files that are open.

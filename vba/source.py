@@ -122,6 +122,7 @@ class Decl:
     start: int      # line index of its first line
     end: int        # line index after its last line (End Type, End Enum)
     text: str
+    block: bool = False     # a Type or Enum
 
 
 def top_level_parts(code):
@@ -150,18 +151,22 @@ def declared(text):
             code = code[m.end():]           # it may close on the same line: Enum E: A: End Enum
         if block:
             if re.search(rf"(?:^|:)\s*End\s+{block[0]}\b", code, re.I):
-                found.append(Decl((block[1],), block[2], after, "\n".join(head[block[2]:after])))
+                found.append(Decl((block[1],), block[2], after, "\n".join(head[block[2]:after]), True))
                 block = None
             continue
         if not code.strip() or code.lstrip().startswith("#") or re.match(r"^\s*Option\b", code, re.I):
             continue
-        m = DECLARED.match(code)
-        if not m:
-            continue
-        names = [m["name"]]
-        if not re.search(r"\bDeclare\b", code, re.I):
-            names += [n["name"] for part in top_level_parts(code)[1:] if (n := MORE.match(part))]
-        found.append(Decl(tuple(names), first, after, "\n".join(head[first:after])))
+        names = []
+        # several statements may share the line: Const A = 1: Const B = 2 (strings are blanked out above)
+        for statement in code.split(":"):
+            m = DECLARED.match(statement)
+            if not m:
+                continue
+            names.append(m["name"])
+            if not re.search(r"\bDeclare\b", statement, re.I):
+                names += [n["name"] for part in top_level_parts(statement)[1:] if (n := MORE.match(part))]
+        if names:
+            found.append(Decl(tuple(names), first, after, "\n".join(head[first:after])))
     if block:
         raise VBAError(f"{block[1]}: no End {block[0]}")
     return found
@@ -277,12 +282,53 @@ def remove(target, wanted):
     return "\n".join(attributes + body), names
 
 
+def code_of_block(text):
+    """A Type or Enum block without comments and spacing, to compare two of them."""
+    return "\n".join(squash(without_comment(line)) for line in text.split("\n") if without_comment(line).strip())
+
+
+def new_declarations(target, new):
+    """The declarations of new that target lacks, in order, each as its text: a Type or Enum block whole.
+
+    Refuses one that would redefine a name of target, and #If and Option lines, which need judgement.
+    """
+    have = {squash(d) for d in declarations(target)}
+    theirs = {n.lower(): d for d in declared(target) for n in d.names}
+    blocks = {d.start: d for d in declared(new) if d.block}
+    lines = normalize(new).split("\n")
+    procs = procedures(new)
+    head = lines[:procs[0].start] if procs else lines
+    extra, inside = [], 0
+    for first, after, joined in logical_lines(head):
+        if first < inside or not without_comment(joined).strip():
+            continue
+        if first in blocks:
+            block = blocks[first]
+            inside = block.end
+            there = theirs.get(block.names[0].lower())
+            if there is None:
+                extra.append(block.text.rstrip())
+            elif code_of_block(there.text) != code_of_block(block.text):
+                raise VBAError(f"already declared differently: {head[first].strip()}")
+            continue
+        d = (joined if after == first + 1 else "\n".join(head[first:after])).rstrip()
+        if squash(d) in have:
+            continue
+        m = DECLARED.match(d)
+        if BLOCK.match(d) or not m:
+            raise VBAError(f"add this declaration in the VBA editor first: {d.strip()}")
+        if m["name"].lower() in theirs:
+            raise VBAError(f"already declared differently: {d.strip()}")
+        extra.append(d)
+    return extra
+
+
 def merge(target, new):
     """target with the procedures of new replaced or appended: (text, replaced, added).
 
     Only those lines change. The comments right above a procedure in new come with it, and replace the old ones;
-    a procedure without any keeps the old ones. Declarations that target lacks are added above its first
-    procedure, unless that would redefine a name or needs judgement (Type, Enum, #If, Option).
+    a procedure without any keeps the old ones. Declarations that target lacks, Type and Enum blocks too, are
+    added above its first procedure, unless that would redefine a name or needs judgement (#If, Option).
     """
     attributes, body = split_module(target)
     new_procs = procedures(new)
@@ -296,16 +342,7 @@ def merge(target, new):
             raise VBAError(f"the target defines {p.name} twice")
         old[p.key] = p
 
-    present = declarations("\n".join(body))
-    have = {squash(d) for d in present}
-    names = {m["name"].lower() for d in present if (m := DECLARED.match(d))}
-    extra = [d for d in declarations(new) if squash(d) not in have]
-    for d in extra:
-        m = DECLARED.match(d)
-        if BLOCK.match(d) or not m:
-            raise VBAError(f"add this declaration in the VBA editor first: {d.strip()}")
-        if m["name"].lower() in names:
-            raise VBAError(f"already declared differently: {d.strip()}")
+    extra = new_declarations("\n".join(body), new)
 
     # where new declarations go: the lines above it do not change below
     first = above_comments(body, min((p.start for p in old.values()), default=len(body)))

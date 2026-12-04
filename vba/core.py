@@ -255,7 +255,7 @@ def status(host):
 
 
 def rewrite(host, file, edit, dry_run):
-    """Change one module of the user's macro file: backed up, checked, and only with the app closed.
+    """Change one module of the user's macro file: backed up, checked, and not while the app may have it open.
 
     edit(project) gives the module, its text before and after, and what to report.
     """
@@ -266,7 +266,7 @@ def rewrite(host, file, edit, dry_run):
     if path.suffix.lower() == ".pptm" and path.with_suffix(".ppam").exists():
         targets.append(path.with_suffix(".ppam"))
     if not dry_run:
-        require_closed(host)
+        require_closed(host, targets)
 
     projects = [files.Project(host, t) for t in targets]
     try:
@@ -294,9 +294,39 @@ def rewrite(host, file, edit, dry_run):
             p.__exit__()
 
 
-def require_closed(host):
-    if files.running(host):
-        raise VBAError(f"quit {host.app} first: it would not see the change, and could overwrite it")
+def require_closed(host, paths):
+    """Refuse while the app runs and may have one of paths open."""
+    if not files.running(host):
+        return
+    held = [p for p in paths if may_be_open(host, p)]
+    if held:
+        raise VBAError(f"quit {host.app} first: it may have {held[0].name} open, so it would not see the change, "
+                       "and could overwrite it")
+
+
+# an app loads these as add-ins or global templates from any folder, and leaves no lock file beside them
+LOADED_TYPES = (".dotm", ".dot", ".xlam", ".xla", ".ppam", ".ppa")
+
+
+def may_be_open(host, path):
+    """Whether the running app may have path open: the user's macro file, an add-in or template, anything in the
+    app's own folders, or a file with the lock file that the app puts beside an open document (~$ and the name,
+    or the name without its first two letters when that is long)."""
+    path = Path(path).expanduser().resolve()
+    if path.suffix.lower() in LOADED_TYPES:
+        return True
+    mine = [default_file(host.key), os.environ.get(f"VBA_{host.key.upper()}_FILE")]
+    if any(m and Path(m).expanduser().resolve() == path for m in mine):
+        return True
+    if sys.platform == "darwin":
+        folders = [files.OFFICE]
+    elif sys.platform == "win32" and os.environ.get("APPDATA"):
+        folders = [Path(os.environ["APPDATA"]) / "Microsoft"]
+    else:
+        folders = []
+    if any(path.is_relative_to(Path(f).expanduser().resolve()) for f in folders):
+        return True
+    return any(path.with_name(lock).exists() for lock in ("~$" + path.name, "~$" + path.name[2:]))
 
 
 def diff(name, old, new):
@@ -356,7 +386,7 @@ def restore(host, name=None, file=None, dry_run=False):
     if name not in found:
         raise VBAError(f"no backup {name} of {path.name}; run restore without a name to list them")
     if not dry_run:
-        require_closed(host)
+        require_closed(host, [path])
     answer = {"file": str(path), "dry_run": dry_run, "changed": found[name].read_bytes() != path.read_bytes()}
     other = path.with_suffix({".pptm": ".ppam", ".ppam": ".pptm"}.get(path.suffix.lower(), path.suffix))
     answer["warnings"] = [f"{other.name} beside it is not restored"] if other != path and other.exists() else []

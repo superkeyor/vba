@@ -4,7 +4,8 @@ Read, change, debug and install VBA for Word, Excel and PowerPoint, from the com
 
 - Reads and writes the macros inside Office files with [pyOpenVBA](https://pypi.org/project/pyopenvba/). No Office needed.
 - On a Mac, loads changed code into the running app without a restart and runs it on one file.
-- Adds, replaces and removes macros in your macro file: backed up, checked, and only while the app is closed.
+- Adds, replaces and removes macros in your macro file: backed up, checked, and never while the app may have the
+  file open.
 - Comes with tested macros, such as reading a document's text or replacing text in every part of it
   (`vba APP list --library`).
 
