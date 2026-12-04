@@ -114,6 +114,10 @@ Notes:
         code that two or more procedures use, or that would make one procedure very long; a helper with one
         line of code is seldom worth one. When you change a macro, fold in the helpers only it uses, then remove
         them.
+    15. Code given to exec or load can call your own macros with Application.Run; the first call in a module
+        compiles that module, so it also checks it. Word on a Mac: a Function with arguments works only by its
+        plain name, Application.Run("URLEncode", "a b"); "Normal.ThisDocument.URLEncode" fails with error 438.
+        A Sub works either way.
 
 Example:
     Fix a macro you already have:
