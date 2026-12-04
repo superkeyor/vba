@@ -107,6 +107,31 @@ def test_remove_names_what_still_uses_it(tmp_path):
     assert core.remove(host, ["First"], path, dry_run=True)["files"][0]["used_by"] == ["User"]
 
 
+def test_remove_takes_a_type_and_names_what_still_uses_it(tmp_path):
+    host = files.HOSTS["word"]
+    code = ("Option Explicit\n\n' a date found in a cell\nPrivate Type DateMatch\n    startPos As Long\nEnd Type\n"
+            "Private Const LIMIT As Long = 3\nPrivate a As Long, b As Long\n\n"
+            "Sub Uses()\n    Dim m As DateMatch\nEnd Sub\n\nSub Other()\n    Debug.Print LIMIT\nEnd Sub\n")
+    path = files.build(host, code, tmp_path / "mine.dotm")
+    answer = core.remove(host, ["DateMatch"], path, dry_run=True)["files"][0]
+    assert answer["removed"] == ["DateMatch"] and answer["used_by"] == ["Uses"]
+    assert "-Private Type DateMatch" in answer["diff"] and "-' a date found in a cell" in answer["diff"]
+    with pytest.raises(VBAError, match="remove them together"):
+        core.remove(host, ["a"], path)
+    core.remove(host, ["Uses", "DateMatch", "a", "B"], path)
+    left = core.extract(host, ["Other"], path)
+    assert "DateMatch" not in left and "Private a" not in left and "Private Const LIMIT" in left
+    with pytest.raises(VBAError, match="not found: DateMatch"):
+        core.remove(host, ["DateMatch"], path)
+
+
+def test_remove_names_declarations_that_still_use_it(tmp_path):
+    host = files.HOSTS["word"]
+    code = "Private Type T\n    x As Long\nEnd Type\nPrivate kept As T\n\nSub A()\nEnd Sub\n"
+    path = files.build(host, code, tmp_path / "mine.dotm")
+    assert core.remove(host, ["T"], path, dry_run=True)["files"][0]["used_by"] == ["the declarations of Module1"]
+
+
 def test_remove_and_restore_refuse_while_the_app_runs(tmp_path, monkeypatch):
     host, path = make("word", tmp_path)
     name = files.backup(path).name
@@ -233,6 +258,9 @@ def test_mcp_changes_files_like_the_command_line(tmp_path):
         assert not answer["isError"], answer
         return answer["content"][0]["text"]
     assert "Debug.Print 1" in call("apply", code=NEW, dry_run=True) and path.read_bytes() == before
+    bas = tmp_path / "new.bas"
+    bas.write_text(NEW, encoding="utf-8")
+    assert call("apply", code_file=str(bas), dry_run=True) == call("apply", code=NEW, dry_run=True)
     call("apply", code=NEW)
     assert "Debug.Print 1" in call("extract", names=["First"])
     call("remove", names=["First"])

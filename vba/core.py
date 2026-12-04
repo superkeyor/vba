@@ -129,17 +129,22 @@ def target(host, doc=None, new=False):
     backend.start(host)
     if new:
         return backend.new_target(host), None
-    path = Path(doc).expanduser().resolve()
+    path = Path(doc).expanduser()
+    if "/" not in doc and not path.exists():
+        return backend.open_named(host, doc), None      # an open file that was never saved, such as Document2
+    path = path.resolve()
     if not path.is_file():
         raise VBAError(f"no such file: {path}")
     return backend.open_target(host, path), path
 
 
-def run_code(host, code, macro, args=(), doc=None, new=False, timeout=60, track=None):
+def run_code(host, code, macro, args=(), doc=None, new=False, timeout=60, track=None, close=False):
     if track not in (None, "on", "off"):
         raise VBAError("--track: on or off")
     if track and host.key != "word":
         raise VBAError("--track is for word")
+    if close and not new:
+        raise VBAError("--close is for --new")
     if not 1 <= timeout <= 600:
         raise VBAError("--timeout: 1 to 600")
     warnings = check_dev(host, code) if code.strip() else []     # none: a library macro
@@ -154,19 +159,39 @@ def run_code(host, code, macro, args=(), doc=None, new=False, timeout=60, track=
     try:
         result, closed = backend.run(host, source.normalize(code), macro, list(args), name, timeout, track,
                                      str(snapshot or ""))
+    except Busy:
+        raise                   # the app waits on a dialog: nothing more goes to it, the new file stays
     except VBAError as e:
+        note = shut(host, name) if close else ""
         if snapshot and snapshot.is_file():
-            raise type(e)(f"{e}\nthe workbook as it was before this run: {snapshot}") from None
+            raise type(e)(f"{e}{note}\nthe workbook as it was before this run: {snapshot}") from None
+        if note:
+            raise type(e)(f"{e}{note}") from None
         raise
     finally:
         if snapshot:
             trim_snapshots(snapshot.parent, path.name)
+    if close:
+        note = shut(host, name)
+        if note:
+            warnings.append(note.strip())
     answer = {"result": result, "target": str(path or name), "warnings": warnings}
+    if close:
+        answer["target_closed"] = not note
     if snapshot:
         answer["snapshot"] = str(snapshot)
     if closed:
         answer["closed"] = [f"{host.app}: {m}" for m in closed]
     return answer
+
+
+def shut(host, name):
+    """Close the new file of a run without saving. Returns "" or a line saying why it stays open."""
+    try:
+        live.backend().close_target(host, name)
+    except VBAError as e:
+        return f"\n{name} stays open: {e}"
+    return ""
 
 
 def trim_snapshots(folder, name, keep=SNAPSHOTS_KEPT):
@@ -282,19 +307,31 @@ def apply(host, code, file=None, module=None, dry_run=False):
 
 
 def remove(host, names, file=None, module=None, dry_run=False):
-    """Take procedures out of the user's macro file."""
+    """Take procedures and module-level declarations (Type, Enum, Const, variables, Declare) out of the
+    user's macro file."""
     def edit(project):
-        there = {p.name.lower() for ps in project.procedures().values() for p in ps}
-        missing = [n for n in names if n.lower() not in there]
+        modules = {m: t.replace("\r\n", "\n") for m, t in project.modules().items()}
+        held = {m: source.names_in(t) for m, t in modules.items()}
+        wanted = {n.lower() for n in names}
+        missing = [n for n in names if not any(n.lower() in h for h in held.values())]
         if missing:
             raise VBAError(f"not found: {', '.join(missing)}")
-        where = project.module_for(names, module)
-        old = project.modules()[where].replace("\r\n", "\n")
-        text, removed = source.remove(old, names)
+        if module:
+            where = project.module_for(names, module)
+        else:
+            holders = [m for m, h in held.items() if wanted & h]
+            if len(holders) != 1:
+                raise VBAError(f"name the module with --module: {', '.join(holders)}")
+            where = holders[0]
+        text, removed = source.remove(modules[where], names)
         keys = {n.lower() for n in removed}
         users = sorted({p.name for m, ps in project.procedures().items() for p in ps
                         if not (m == where and p.name.lower() in keys) and source.called(p, keys)})
-        return where, old, text, {"removed": removed, "used_by": users}
+        # a Type or constant may also be used by the declarations that stay, such as Dim x As DateMatch
+        for m, t in {**modules, where: text}.items():
+            if source.words_of("\n".join(source.declarations(t))) & keys:
+                users.append(f"the declarations of {m}")
+        return where, modules[where], text, {"removed": removed, "used_by": users}
     return rewrite(host, file, edit, dry_run)
 
 

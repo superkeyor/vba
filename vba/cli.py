@@ -13,8 +13,8 @@ Usage:
     vba APP list [--file FILE] [--library]
     vba APP extract MACRO... [--file FILE] [-o OUT.bas]
     vba APP load CODE.bas
-    vba APP run MACRO [ARG...] (--doc DOC | --new) [--track on|off] [--timeout SEC]
-    vba APP exec CODE.bas MACRO [ARG...] (--doc DOC | --new) [--track on|off] [--timeout SEC]
+    vba APP run MACRO [ARG...] (--doc DOC | --new [--close]) [--track on|off] [--timeout SEC]
+    vba APP exec CODE.bas MACRO [ARG...] (--doc DOC | --new [--close]) [--track on|off] [--timeout SEC]
     vba APP unload [--loader]
     vba APP apply CODE.bas [--file FILE] [--module NAME] [--dry-run]
     vba APP remove MACRO... [--file FILE] [--module NAME] [--dry-run]
@@ -25,13 +25,14 @@ Usage:
     vba help
     APP             word, excel (xl) or powerpoint (ppt)
     list            Macros in your macro file, or with --library the tool's own
-    extract         A macro with the procedures it uses, as text to edit
+    extract         A macro with the procedures and declarations it uses, as text to edit
     load            Load the code into the running app as a dev add-in; again to update it
     run             Run a macro of the code given to load, or of the library; that code stays loaded
     exec            Run a macro of CODE.bas in one step: load, run and unload
     unload          Remove the dev add-in
     apply           Replace or add macros in your macro file from CODE.bas (the app must be closed)
-    remove          Delete macros from your macro file (the app must be closed)
+    remove          Delete macros, or module-level declarations such as a Type or a Const, from your macro file
+                    (the app must be closed)
     restore         List the backups of your macro file, or put one back (then the app must be closed)
     status          Whether the app runs, the add-in is loaded, or a dialog is open
     prune           Permanently delete this tool's old backups, Excel snapshots and files for macros; your
@@ -40,8 +41,10 @@ Usage:
     help            Show this help
     --file FILE     Macro file (default: Normal.dotm, PERSONAL.XLSB)
     --library       The tool's own macros, such as VBAReadText, with how to call them
-    --doc DOC       Run on this file, opened if needed
+    --doc DOC       Run on this file, opened if needed; or, in Word and Excel, on an open file that was never
+                    saved, by its name (such as Document2)
     --new           Run on a new blank file, left open
+    --close         With --new: close the new file without saving after the run, also after an error
     --track on|off  Word: Track Changes for the run, then as it was (default: as the document has it)
     --timeout SEC   How long a macro may take, 1 to 600 (default: 60)
     --loader        Excel: also remove the loader add-in
@@ -65,7 +68,9 @@ Notes:
        VBA_WORD_FILE and VBA_EXCEL_FILE replace the other defaults.
     3. A .pptm with a .ppam beside it: apply and remove change both; restore puts back one file at a time.
     4. run and exec change the open file and do not save it; the macro or you save it.
-       In Word and PowerPoint each run is one undo step, also after an error.
+       In Word and PowerPoint each run is one undo step, also after an error. So a test that calls Undo inside
+       its run undoes within that step, not an earlier run: to test undo, change the file in one run, then undo
+       and check in later ones.
        Excel cannot undo a macro, so before each run it saves a snapshot of the workbook, unsaved changes too,
        in excel-snapshots/ (note 9), and keeps the newest 2 of each workbook name. An error names the one from
        before the run. To go back, close the workbook without saving and open the snapshot, or copy it over the file.
@@ -76,7 +81,10 @@ Notes:
     6. Excel needs a restart the first time, for its loader add-in.
     7. apply replaces the procedures in CODE.bas by name, adds those the file lacks, and leaves the rest alone.
        It never deletes one: after renaming a macro, remove the old name.
-       remove also takes the comments right above a macro, and names the macros that still use it.
+       The comments right above a procedure in CODE.bas come with it and replace the old ones; a procedure
+       without any keeps the old ones. extract gives those comments too.
+       remove takes procedures and module-level declarations (Type, Enum, Const, variables, Declare), with the
+       comments right above them, and names what still uses them.
     8. apply and remove back up, check the result, then swap the file in one step. Undo is restore, which puts back
        the whole file, not only the macros, and backs up the current one first.
     9. The tool's folders: work-files/ (note 12), excel-snapshots/ (note 4), macro-archives/ (backups of macro
@@ -87,8 +95,8 @@ Notes:
        Windows      %LOCALAPPDATA%\\vba
        Linux        ~/.local/share/vba
     10. A message with one button that a run or open causes (a compile error, an Excel alert, a MsgBox with OK)
-        is closed. Its text comes in the error ("the tool closed ..."), or as a note if the macro then finishes
-        (closed in MCP).
+        is closed, within about a second while the macro runs. Its text comes in the error ("the tool
+        closed ..."), or as a note if the macro then finishes (closed in MCP).
         A dialog with a choice is reported, never clicked, and nothing more is sent to the app until it is gone.
         Seeing it needs the Accessibility permission, so live actions do too.
     11. The tool's own macros (list --library) are in every dev add-in, and run needs no load for them:
@@ -101,6 +109,11 @@ Notes:
         web addresses, and an export or SaveAs built from them goes there. Give every path explicitly.
         --doc with its local path brings it to the front if it is open. After a macro saves, check the file on
         disk: the open file does not show where it was saved.
+    14. Keep each macro self-contained, so it can be read, tested, applied and removed on its own: put its
+        settings in Const lines inside it, and write a step that only it uses inline. A Private helper is for
+        code that two or more procedures use, or that would make one procedure very long; a helper with one
+        line of code is seldom worth one. When you change a macro, fold in the helpers only it uses, then remove
+        them.
 
 Example:
     Fix a macro you already have:
@@ -139,6 +152,7 @@ def parser():
             a.add_argument("--new", action="store_true")
             a.add_argument("--track", choices=("on", "off"))
             a.add_argument("--timeout", type=int, default=60)
+            a.add_argument("--close", action="store_true")
         return a
 
     code, macro, args = ("code", {}), ("macro", {}), ("args", {"nargs": "*"})
@@ -200,7 +214,7 @@ def do(o):
         warn(answer)
         print(f"loaded {answer['loaded']}")
     elif o.action in ("run", "exec"):
-        where = {"doc": o.doc, "new": o.new, "timeout": o.timeout, "track": o.track}
+        where = {"doc": o.doc, "new": o.new, "timeout": o.timeout, "track": o.track, "close": o.close}
         if o.action == "run":
             answer = core.run(host, o.macro, o.args, **where)
         else:
@@ -210,7 +224,8 @@ def do(o):
             print(f"note: the tool closed this message: {m}", file=sys.stderr)
         if "snapshot" in answer:
             print(f"note: the workbook as it was before this run: {answer['snapshot']}", file=sys.stderr)
-        print(f"ran {o.macro} on {answer['target']}", file=sys.stderr)
+        shut = " and closed it" if answer.get("target_closed") else ""
+        print(f"ran {o.macro} on {answer['target']}{shut}", file=sys.stderr)
         if answer["result"]:
             print(answer["result"])
     elif o.action == "unload":

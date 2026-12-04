@@ -81,13 +81,90 @@ def procedures(text):
     return found
 
 
-def declarations(text):
-    """Lines above the first procedure that are code, joined and trimmed."""
+def declarations(text, needed=None):
+    """Lines above the first procedure that are code, joined and trimmed.
+
+    needed: code (lower-case words) that the declarations are for. Then only the declarations it uses come,
+    with those that they use in turn; Option and #If lines always come.
+    """
     lines = normalize(text).split("\n")
     procs = procedures(text)
     head = lines[:procs[0].start] if procs else lines
+    skip = set()
+    if needed is not None:
+        decls, words = declared(text), set(needed)
+        used, grew = set(), True
+        while grew:
+            grew = False
+            for d in decls:
+                if d.start not in used and words & {n.lower() for n in d.names}:
+                    used.add(d.start)
+                    words |= words_of(d.text)
+                    grew = True
+        skip = {i for d in decls if d.start not in used for i in range(d.start, d.end)}
     return [(joined if after == first + 1 else "\n".join(head[first:after])).rstrip()
-            for first, after, joined in logical_lines(head) if without_comment(joined).strip()]
+            for first, after, joined in logical_lines(head) if without_comment(joined).strip() and first not in skip]
+
+
+def words_of(code):
+    """The lower-case words of code, without its strings and comments."""
+    return {w.lower() for line in code.split("\n") for w in re.findall(r"\w+", without_comment(line))}
+
+
+BLOCK_NAME = re.compile(r"^\s*(?:(?:Public|Private)\s+)?(?P<word>Type|Enum)\s+(?P<name>\w+)", re.I)
+# after a comma: Dim a As Long, b; Declare's own commas are inside its parentheses
+MORE = re.compile(r"^\s*(?:WithEvents\s+)?(?P<name>\w+)", re.I)
+
+
+@dataclass(frozen=True)
+class Decl:
+    names: tuple    # what the declaration declares: one name, or several after Dim a, b
+    start: int      # line index of its first line
+    end: int        # line index after its last line (End Type, End Enum)
+    text: str
+
+
+def top_level_parts(code):
+    """code split at the commas that are not inside parentheses."""
+    parts, depth, part = [], 0, ""
+    for ch in code:
+        depth += {"(": 1, ")": -1}.get(ch, 0)
+        if ch == "," and depth == 0:
+            parts.append(part)
+            part = ""
+        else:
+            part += ch
+    return parts + [part]
+
+
+def declared(text):
+    """The module-level declarations: Type and Enum blocks, constants, variables and Declare lines."""
+    lines = normalize(text).split("\n")
+    procs = procedures(text)
+    head = lines[:procs[0].start] if procs else lines
+    found, block = [], None
+    for first, after, joined in logical_lines(head):
+        code = without_comment(joined)
+        if m := (None if block else BLOCK_NAME.match(code)):
+            block = (m["word"], m["name"], first)
+            code = code[m.end():]           # it may close on the same line: Enum E: A: End Enum
+        if block:
+            if re.search(rf"(?:^|:)\s*End\s+{block[0]}\b", code, re.I):
+                found.append(Decl((block[1],), block[2], after, "\n".join(head[block[2]:after])))
+                block = None
+            continue
+        if not code.strip() or code.lstrip().startswith("#") or re.match(r"^\s*Option\b", code, re.I):
+            continue
+        m = DECLARED.match(code)
+        if not m:
+            continue
+        names = [m["name"]]
+        if not re.search(r"\bDeclare\b", code, re.I):
+            names += [n["name"] for part in top_level_parts(code)[1:] if (n := MORE.match(part))]
+        found.append(Decl(tuple(names), first, after, "\n".join(head[first:after])))
+    if block:
+        raise VBAError(f"{block[1]}: no End {block[0]}")
+    return found
 
 
 def visible(text):
@@ -114,7 +191,7 @@ def called(proc, names):
 
 
 def extract(text, wanted):
-    """The wanted procedures, every procedure of the module they use, and the declarations."""
+    """The wanted procedures, every procedure of the module they use, and the declarations they use."""
     procs = procedures(text)
     by_name = {}
     for p in procs:
@@ -130,8 +207,11 @@ def extract(text, wanted):
         keep.add(name)
         for p in by_name[name]:
             todo.extend(called(p, by_name.keys()))
-    parts = ["\n".join(declarations(text))] if declarations(text) else []
-    parts += [visible(p.text) for p in procs if p.name.lower() in keep]
+    lines = normalize(text).split("\n")
+    kept = [p for p in procs if p.name.lower() in keep]
+    head = declarations(text, set().union(*(words_of(p.text) for p in kept)))
+    parts = ["\n".join(head)] if head else []
+    parts += ["\n".join(comments_of(lines, p) + [visible(p.text)]) for p in kept]
     return "\n\n".join(parts) + "\n"
 
 
@@ -154,28 +234,55 @@ def above_comments(body, start):
     return start
 
 
+def comments_of(lines, proc):
+    """The comment lines right above a procedure: its description."""
+    return lines[above_comments(lines, proc.start):proc.start]
+
+
+def names_in(text):
+    """The lower-case names of a module's procedures and module-level declarations."""
+    return ({p.name.lower() for p in procedures(text)}
+            | {n.lower() for d in declared(text) for n in d.names})
+
+
 def remove(target, wanted):
-    """(target without the wanted procedures and the comments right above them, names removed)"""
+    """(target without the wanted procedures and module-level declarations, and the comments right above
+    them, names removed)
+
+    A declaration of several names (Dim a, b) goes only with all of them.
+    """
     attributes, body = split_module(target)
+    text = "\n".join(body)
     wanted = {w.lower(): w for w in wanted}
-    gone = [p for p in procedures("\n".join(body)) if p.name.lower() in wanted]
-    missing = [w for key, w in wanted.items() if key not in {p.name.lower() for p in gone}]
+    # (names, first line, line after the last), in the order of the module
+    gone = [((p.name,), p.start, p.end) for p in procedures(text) if p.name.lower() in wanted]
+    for d in declared(text):
+        mine = [n for n in d.names if n.lower() in wanted]
+        if mine and len(mine) != len(d.names):
+            raise VBAError(f"{d.text.strip()} declares {', '.join(d.names)}: remove them together, "
+                           "or split it in the VBA editor first")
+        if mine:
+            gone.append((d.names, d.start, d.end))
+    gone.sort(key=lambda g: g[1])
+    names = list(dict.fromkeys(n for g in gone for n in g[0]))
+    missing = [w for key, w in wanted.items() if key not in {n.lower() for n in names}]
     if missing:
         raise VBAError(f"not found: {', '.join(missing)}")
-    for p in reversed(gone):
-        start = above_comments(body, p.start)
-        del body[start:p.end]
+    for _, first, end in reversed(gone):
+        start = above_comments(body, first)
+        del body[start:end]
         # one blank line stays between the neighbors
         while start < len(body) and not body[start].strip() and (start == 0 or not body[start - 1].strip()):
             del body[start]
-    return "\n".join(attributes + body), list(dict.fromkeys(p.name for p in gone))
+    return "\n".join(attributes + body), names
 
 
 def merge(target, new):
     """target with the procedures of new replaced or appended: (text, replaced, added).
 
-    Only those lines change. Declarations that target lacks are added above its first procedure,
-    unless that would redefine a name or needs judgement (Type, Enum, #If, Option).
+    Only those lines change. The comments right above a procedure in new come with it, and replace the old ones;
+    a procedure without any keeps the old ones. Declarations that target lacks are added above its first
+    procedure, unless that would redefine a name or needs judgement (Type, Enum, #If, Option).
     """
     attributes, body = split_module(target)
     new_procs = procedures(new)
@@ -200,18 +307,24 @@ def merge(target, new):
         if m["name"].lower() in names:
             raise VBAError(f"already declared differently: {d.strip()}")
 
+    # where new declarations go: the lines above it do not change below
+    first = above_comments(body, min((p.start for p in old.values()), default=len(body)))
+    new_lines = normalize(new).split("\n")
     replaced, added = [], []
     for p in sorted(new_procs, key=lambda p: -old[p.key].start if p.key in old else 0):
         if p.key in old:
-            body[old[p.key].start:old[p.key].end] = with_members(p.text, old[p.key].text)
+            was = old[p.key]
+            # the comments right above come with the procedure; without any, the old ones stay
+            comments = comments_of(new_lines, p)
+            start = above_comments(body, was.start) if comments else was.start
+            body[start:was.end] = comments + with_members(p.text, was.text)
             replaced.append(p.name)
         else:
             added.append(p)
     if extra:
-        first = above_comments(body, min((p.start for p in old.values()), default=len(body)))
         body[first:first] = extra + [""]
     for p in added:
         while body and not body[-1].strip():
             body.pop()
-        body += ([""] if body else []) + visible(p.text).split("\n") + [""]
+        body += ([""] if body else []) + comments_of(new_lines, p) + visible(p.text).split("\n") + [""]
     return "\n".join(attributes + body), replaced, [p.name for p in added]

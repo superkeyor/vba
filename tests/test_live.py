@@ -3,6 +3,7 @@
 import io
 import json
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -275,8 +276,10 @@ def test_mcp_tools():
     actions = next(a for a in cli.parser()._actions if a.dest == "action").choices
     assert set(tools) == {*actions, "prune", "help"}
     for name, sub in actions.items():
-        options = {a.dest for a in sub._actions} - {"help", "out"}     # code is text both ways
-        assert set(tools[name]["inputSchema"]["properties"]) == options | {"app"}, name
+        options = {a.dest for a in sub._actions} - {"help", "out"}     # extract gives text
+        # code: the command line's CODE.bas, as text (code) or as the file (code_file)
+        more = {"code_file"} if "code" in options else set()
+        assert set(tools[name]["inputSchema"]["properties"]) == options | more | {"app"}, name
     assert set(tools["prune"]["inputSchema"]["properties"]) == {"days", "dry_run"}
     assert tools["list"]["annotations"]["readOnlyHint"] and not tools["exec"]["annotations"]["readOnlyHint"]
     assert ask("tools/call", {"name": "nope", "arguments": {}})["error"]["code"] == -32602
@@ -288,7 +291,10 @@ def test_mcp_tools():
     ("list", {"app": "word", "x": 1}, "unknown argument"),
     ("extract", {"app": "word", "names": []}, "empty"),
     ("extract", {"app": "word", "names": [1]}, "expected strings"),
-    ("apply", {"app": "word"}, "missing: code"),
+    ("apply", {"app": "word"}, "give code or code_file"),
+    ("apply", {"app": "word", "code": CODE, "code_file": "/tmp/a.bas"}, "give code or code_file"),
+    ("load", {"app": "word", "code_file": "/no/such/a.bas"}, "no such file"),
+    ("exec", {"app": "word", "code": CODE, "macro": "Go", "doc": "Document1", "close": True}, "--close is for --new"),
     ("remove", {"app": "word", "names": []}, "empty"),
     ("restore", {"app": "word", "dry_run": "yes"}, "expected boolean"),
     ("exec", {"app": "word", "code": CODE, "macro": "Go", "track": "maybe"}, "on or off"),
@@ -406,6 +412,115 @@ def test_closed_messages_are_reported(monkeypatch, capsys):
     monkeypatch.setattr(mac, "run", lambda *a: ("done", ["Saved."]))
     cli.main(["word", "run", "Name", "--new"])
     assert "note: the tool closed this message: Microsoft Word: Saved." in capsys.readouterr().err
+
+
+def test_message_is_closed_while_the_macro_runs(monkeypatch, tmp_path):
+    """Not only after the timeout: the macro waits on its message, so the command would not return before."""
+    sent, result, gone = [], tmp_path / "result.txt", threading.Event()
+    monkeypatch.setattr(mac, "RESULT", result)
+    monkeypatch.setattr(mac, "POLL", 0.01)
+    monkeypatch.setattr(mac, "load", lambda *a: None)
+    monkeypatch.setattr(mac, "files", type("F", (), {"stamp": staticmethod(lambda: "N1")}))
+    monkeypatch.setattr(mac, "time", NOSLEEP)
+    monkeypatch.setattr(mac, "dialogs", lambda h: "")
+
+    def tell(*a, **k):                      # the macro: shows its message, then finishes once it is closed
+        assert gone.wait(5), "the message was not closed while the macro ran"
+        result.write_text("N1\nOK\ndone\n")
+    monkeypatch.setattr(mac, "tell", tell)
+
+    def osa(script, *a, **k):
+        sent.append(script)
+        if script == mac.CLOSE and not gone.is_set():
+            gone.set()
+            return "Error 6: Overflow"
+        return ""
+    monkeypatch.setattr(mac, "osa", osa)
+    assert mac.run(WORD, CODE, "Name", [], "Document1", 600) == ("done", ["Error 6: Overflow"])
+
+
+def test_a_dialog_with_a_choice_during_the_run_is_reported_with_what_was_closed(monkeypatch, tmp_path):
+    release = threading.Event()
+    monkeypatch.setattr(mac, "RESULT", tmp_path / "result.txt")
+    monkeypatch.setattr(mac, "POLL", 0.01)
+    monkeypatch.setattr(mac, "load", lambda *a: None)
+    monkeypatch.setattr(mac, "time", NOSLEEP)
+    shown = iter(["", "[] Save changes?"])                   # free before the run, then a choice stays
+    monkeypatch.setattr(mac, "dialogs", lambda h: next(shown, "[] Save changes?"))
+    monkeypatch.setattr(mac, "tell", lambda *a, **k: release.wait(5))
+    left = iter(["Saved."])
+    monkeypatch.setattr(mac, "osa", lambda script, *a, **k: next(left, "") if script == mac.CLOSE else "")
+    try:
+        with pytest.raises(Busy, match="answer it yourself: \\[\\] Save changes\\?\nthe tool closed .*Saved."):
+            mac.run(WORD, CODE, "Name", [], "Document1", 600)
+    finally:
+        release.set()
+
+
+def test_an_unsaved_file_is_chosen_by_its_name(monkeypatch):
+    sent, front = [], ["Document1"]
+
+    def tell(h, body, *a, **k):
+        sent.append((body, a))
+        if body.startswith("activate object"):
+            front[0] = a[0]
+        return "Document1\nDocument2" if "name of every document" in body else ""
+    monkeypatch.setattr(mac, "tell", tell)
+    monkeypatch.setattr(mac, "active", lambda h: front[0])
+    assert mac.open_named(WORD, "Document2") == "Document2"
+    assert sent[-1] == ("activate object document (item 1 of argv)", ("Document2",))
+    with pytest.raises(VBAError, match="no open file Document9; open are: Document1, Document2"):
+        mac.open_named(WORD, "Document9")
+    with pytest.raises(VBAError, match="give the full path"):
+        mac.open_named(WORD, "a.docx")
+    with pytest.raises(VBAError, match="PowerPoint cannot"):
+        mac.open_named(files.HOSTS["powerpoint"], "Presentation1")
+
+
+def test_target_takes_an_unsaved_file_by_name(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(mac, "start", lambda h: None)
+    monkeypatch.setattr(mac, "open_named", lambda h, n: f"named {n}")
+    monkeypatch.setattr(mac, "open_target", lambda h, p: f"path {p.name}")
+    assert core.target(WORD, "Document2") == ("named Document2", None)
+    (tmp_path / "Document3").touch()                        # a file of that name here is a file
+    assert core.target(WORD, "Document3") == ("path Document3", tmp_path / "Document3")
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_close_closes_the_new_file_also_after_an_error(monkeypatch, capsys, fails):
+    shut = []
+    monkeypatch.setattr(mac, "prepare", lambda h: None)
+    monkeypatch.setattr(core, "target", lambda *a: ("Document7", None))
+    monkeypatch.setattr(mac, "close_target", lambda h, n: shut.append(n))
+
+    def run(*a):
+        if fails:
+            raise VBAError("Name: Error 6: Overflow")
+        return "done", []
+    monkeypatch.setattr(mac, "run", run)
+    if fails:
+        with pytest.raises(VBAError, match="Overflow"):
+            core.run_code(WORD, CODE, "Name", new=True, close=True)
+    else:
+        assert core.run_code(WORD, CODE, "Name", new=True, close=True)["target_closed"]
+    assert shut == ["Document7"]
+    monkeypatch.setattr(mac, "run", lambda *a: (_ for _ in ()).throw(Busy("waiting on a dialog")))
+    with pytest.raises(Busy):
+        core.run_code(WORD, CODE, "Name", new=True, close=True)
+    assert shut == ["Document7"]                            # nothing goes to an app that waits
+
+
+def test_close_that_fails_is_a_warning(monkeypatch):
+    monkeypatch.setattr(mac, "prepare", lambda h: None)
+    monkeypatch.setattr(core, "target", lambda *a: ("Document7", None))
+    monkeypatch.setattr(mac, "run", lambda *a: ("done", []))
+
+    def refuse(h, n):
+        raise VBAError("Word got an error")
+    monkeypatch.setattr(mac, "close_target", refuse)
+    answer = core.run_code(WORD, CODE, "Name", new=True, close=True)
+    assert not answer["target_closed"] and answer["warnings"] == ["Document7 stays open: Word got an error"]
 
 
 EXCEL = files.HOSTS["excel"]

@@ -1,6 +1,7 @@
 """MCP server over stdio: newline-delimited JSON-RPC, standard library only.
 
-It mirrors the command line: the same commands and options, with code as text both ways (no -o).
+It mirrors the command line: the same commands and options. Code comes as text or as the path of a .bas file,
+and goes back as text (no -o).
 """
 
 import json
@@ -15,8 +16,11 @@ FILE = {"type": "string", "description": "Macro file; default Normal.dotm or PER
 WHERE = {
     "macro": {"type": "string", "description": "Sub or Function to run; a Function's value is returned"},
     "args": {"type": "array", "items": TEXT, "description": "Passed as text"},
-    "doc": {"type": "string", "description": "Full path of the file to run on. Give this or new."},
-    "new": {"type": "boolean", "description": "Run on a new blank file, left open"},
+    "doc": {"type": "string", "description": ("Full path of the file to run on, or in Word and Excel the name of "
+                                              "an open file that was never saved (such as Document2). "
+                                              "Give this or new.")},
+    "new": {"type": "boolean", "description": "Run on a new blank file, left open unless close"},
+    "close": {"type": "boolean", "description": "With new: close the new file without saving after the run"},
     "track": {"type": "string", "enum": ["on", "off"],
               "description": "Word: Track Changes for the run, then as it was; default as the document has it"},
     "timeout": {"type": "integer", "minimum": 1, "maximum": 600},
@@ -24,7 +28,9 @@ WHERE = {
 DRY_RUN = {"type": "boolean", "description": "Show the change without writing"}
 NAMES = {"type": "array", "items": TEXT, "minItems": 1}
 MODULE = {"type": "string", "description": "Module, when the names do not tell which one"}
-CODE = {"type": "string", "description": "VBA source of a standard module"}
+CODE = {"type": "string", "description": "VBA source of a standard module. Give this or code_file."}
+CODE_FILE = {"type": "string", "description": "Full path of a .bas file with the source, instead of code: "
+                                              "for long code, or code you edit between runs"}
 
 INSTRUCTIONS = (
     "Runs VBA in the user's own Word, Excel or PowerPoint on a Mac, and changes their macro files. "
@@ -40,12 +46,17 @@ INSTRUCTIONS = (
     "work_files folder that status shows: copy them there first and use that path, or the app asks for access, which "
     "the tool refuses. On OneDrive a file's FullName and Path are web addresses: give a macro explicit local paths, "
     "and after a save check the file on disk. "
+    "Write each macro self-contained: a step that only it uses goes inline, its settings in Const lines inside it; "
+    "a Private helper only for code that two or more procedures use (help, note 14). "
+    "For long code, or code you change between runs, write a .bas file and pass code_file instead of code. "
+    "Test on new files with close, so that they do not pile up. "
     "Call help for the workflow and limits."
 )
 
 HELP = """\
 Here the commands are tools of the same names, and an option such as --dry-run is dry_run.
-Code is text both ways, not a file, so extract has no -o. The rest is the command line help:
+Code is text (code) or a .bas file (code_file); extract gives text, so it has no -o.
+The rest is the command line help:
 
 """ + cli.HELP
 
@@ -59,26 +70,29 @@ TOOLS = {
              {"app": APP, "file": FILE,
               "library": {"type": "boolean", "description": "The tool's own macros, with how to call them"}},
              ["app"], True, lambda h, a: core.list_macros(h, a.get("file"), a.get("library", False))),
-    "extract": ("Source of macros with the procedures they use.",
+    "extract": ("Source of macros with the procedures and declarations they use.",
                 {"app": APP, "names": NAMES, "file": FILE},
                 ["app", "names"], True, lambda h, a: core.extract(h, a["names"], a.get("file"))),
     "load": ("Load code into the running app as a dev add-in, replacing what was loaded.",
-             {"app": APP, "code": CODE}, ["app", "code"], False, lambda h, a: core.load(h, a["code"])),
+             {"app": APP, "code": CODE, "code_file": CODE_FILE}, ["app"], False,
+             lambda h, a: core.load(h, code_of(a))),
     "run": ("Run a macro of the code last given to load, or of the library (list with library), on one file; "
             "the code stays loaded. New code: load or exec.",
             {"app": APP, **WHERE}, ["app", "macro"], False,
             lambda h, a: core.run(h, a["macro"], a.get("args", []), **where(a))),
     "exec": ("Run a macro of the code given here on one file, in one step: load, run, unload. "
              "Replaces what was loaded.",
-             {"app": APP, "code": CODE, **WHERE}, ["app", "code", "macro"], False,
-             lambda h, a: core.execute(h, a["code"], a["macro"], a.get("args", []), **where(a))),
+             {"app": APP, "code": CODE, "code_file": CODE_FILE, **WHERE}, ["app", "macro"], False,
+             lambda h, a: core.execute(h, code_of(a), a["macro"], a.get("args", []), **where(a))),
     "unload": ("Remove the dev add-in.",
                {"app": APP, "loader": {"type": "boolean", "description": "Excel, closed: also remove the loader add-in"}},
                ["app"], False, lambda h, a: core.unload(h, a.get("loader", False))),
     "apply": ("Replace or add macros in the user's macro file. The app must be closed. Backs up first.",
-              {"app": APP, "code": CODE, "file": FILE, "module": MODULE, "dry_run": DRY_RUN}, ["app", "code"], False,
-              lambda h, a: core.apply(h, a["code"], a.get("file"), a.get("module"), a.get("dry_run", False))),
-    "remove": ("Delete macros from the user's macro file. The app must be closed. Backs up first.",
+              {"app": APP, "code": CODE, "code_file": CODE_FILE, "file": FILE, "module": MODULE, "dry_run": DRY_RUN},
+              ["app"], False,
+              lambda h, a: core.apply(h, code_of(a), a.get("file"), a.get("module"), a.get("dry_run", False))),
+    "remove": ("Delete macros, or module-level declarations such as a Type or a Const, from the user's macro file. "
+               "The app must be closed. Backs up first.",
                {"app": APP, "names": NAMES, "file": FILE, "module": MODULE, "dry_run": DRY_RUN}, ["app", "names"], False,
                lambda h, a: core.remove(h, a["names"], a.get("file"), a.get("module"), a.get("dry_run", False))),
     "restore": ("List the backups of the user's macro file, or put one back as the whole file. "
@@ -97,7 +111,14 @@ KINDS = {"string": str, "array": list, "boolean": bool, "integer": int}
 
 def where(a):
     return {"doc": a.get("doc"), "new": a.get("new", False), "timeout": a.get("timeout", 60),
-            "track": a.get("track")}
+            "track": a.get("track"), "close": a.get("close", False)}
+
+
+def code_of(a):
+    """The code given as text or as a .bas file: exactly one of them."""
+    if ("code" in a) == ("code_file" in a):
+        raise VBAError("give code or code_file")
+    return a["code"] if "code" in a else core.read_code(a["code_file"])
 
 
 def check(args, properties, required):

@@ -1,6 +1,8 @@
 # AGENTS.md - vba
 
 Read `README.md` first. `HELP` in `vba/cli.py` is the only command reference.
+Run the tests and this checkout's command line only as README's Test section shows.
+Leave the version in `pyproject.toml` alone: `publish.sh` bumps it.
 
 - `source.py` handles VBA text, `files.py` Office files, `runner.py` the VBA that runs code, `core.py` the actions.
   `live.py` picks the live backend of the platform (`mac.py`; Windows to do). `cli.py` and `mcp.py` only translate.

@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 from urllib.parse import unquote
@@ -449,6 +450,32 @@ return o''')
     return False
 
 
+OBJECT = {"word": "document", "excel": "workbook", "powerpoint": "presentation"}
+
+
+def open_named(host, name):
+    """Make the open, unsaved file name (such as Document2) the active file and return its name."""
+    if host.key == "powerpoint":
+        raise VBAError("PowerPoint cannot bring a presentation to the front by name: save it, and give its path")
+    if "." in name:
+        raise VBAError(f"{name}: give the full path of a saved file; a name alone is for an unsaved one")
+    # Word cannot loop over its documents ("repeat with d in documents"), but lists their names
+    listed = tell(host, f'''set AppleScript's text item delimiters to linefeed
+return (name of every {OBJECT[host.key]}) as text''').split("\n")
+    if name not in listed:
+        raise VBAError(f"no open file {name}; open are: {', '.join(n for n in listed if n) or 'none'}")
+    if active(host) != name:
+        tell(host, f"activate object {OBJECT[host.key]} (item 1 of argv)", name)
+    if active(host) != name:
+        raise VBAError(f"{name} did not come to the front")
+    return name
+
+
+def close_target(host, name):
+    """Close a file of this run without saving, by the name the app gives it."""
+    tell(host, f"close {OBJECT[host.key]} (item 1 of argv) saving no", name)
+
+
 def new_target(host):
     tell(host, BLANK[host.key])
     time.sleep(1)
@@ -456,6 +483,36 @@ def new_target(host):
     if "/" in name or ":" in name or "." in name:
         raise VBAError(f"expected a new file, but {name} is active")
     return name
+
+
+POLL = 1     # seconds between looks for a message while a macro runs
+
+
+def watched(host, command, timeout):
+    """Send command, which runs a macro, and close the messages it shows while it runs, instead of only once
+    the timeout is over: the app waits on a message, so the command would not return before.
+
+    Returns (texts of the messages closed, the error the command raised or None).
+    Raises Busy as soon as a dialog that only the user may answer stays; the command may still be waiting then.
+    """
+    outcome = {}
+
+    def send():
+        try:
+            tell(host, command, timeout=timeout)
+        except Exception as e:      # any error: it is raised again in the caller's thread
+            outcome["error"] = e
+    worker = threading.Thread(target=send, daemon=True)
+    worker.start()
+    closed = []
+    while True:
+        worker.join(POLL)
+        if not worker.is_alive():
+            return closed, outcome.get("error")
+        try:
+            closed += close_messages(host)
+        except Busy as e:
+            raise Busy(f"{e}{closed_note(host, closed)}") from None
 
 
 def run(host, code, macro, args, target, timeout, track=None, snapshot=""):
@@ -468,14 +525,17 @@ def run(host, code, macro, args, target, timeout, track=None, snapshot=""):
     elif host.key == "powerpoint":
         command += " list of parameters {}"
     check_free(host)        # so that a dialog seen below comes from this run
-    closed = []
     try:
-        try:
-            tell(host, command, timeout=timeout)
-        except Busy:
-            closed = close_messages(host)
+        closed, error = watched(host, command, timeout)
+        if error and not isinstance(error, Busy):
+            if closed:
+                raise VBAError(f"{error}{closed_note(host, closed)}") from None
+            raise error
+        if error:
+            closed += close_messages(host)
             if not closed:
-                raise
+                raise error
+        if closed and not RESULT.is_file():
             # after a message such as a MsgBox the macro goes on; after a compile error it never ran
             for _ in range(5):
                 time.sleep(1)

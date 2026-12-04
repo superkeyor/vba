@@ -8,6 +8,8 @@ A backend provides:
     remove_loader(host)     whether there was a loader; one that has none returns False
     new_target(host)        open a new file; returns its name
     open_target(host, path) make path the active file; returns its full name as the app gives it
+    open_named(host, name)  make the open, unsaved file name the active file; returns name
+    close_target(host, name) close a file by the name the app gives it, without saving
     run(host, code, macro, args, target, timeout, track, snapshot)
                             load code with the caller from runner.build, run it and return its text, and
                             the text of the one-button messages it closed on the way

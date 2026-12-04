@@ -40,7 +40,8 @@ uvx --from /path/to/vba vba --help    # from a checkout
 
 The server runs VBA in your open Office apps, so a client can do whatever VBA can.
 It mirrors the command line, so it can also change your macro files (`apply`, `remove`, `restore`) and permanently
-delete backups (`prune`). Code is text both ways, so `extract` has no `-o`.
+delete backups (`prune`). Code comes as text (`code`) or as the path of a .bas file (`code_file`), which keeps long
+code out of the conversation; `extract` gives text, so it has no `-o`.
 Have the client ask before it calls anything but `help`, `status`, `list` and `extract`.
 Before each Excel run the workbook is saved as a snapshot, Excel's only undo; other files the code opens are not.
 
@@ -81,7 +82,10 @@ The add-in also has a `VBALibrary` module with the tool's own macros, so `run` n
 | Macro file backups by `apply`, `remove` and `restore` | `HOME/macro-archives/NAME-TIME.EXT` | By `vba prune`, except the newest of each name |
 | Files being read or built | System temp folder | When the step ends |
 
-`--new` opens an unsaved file. If `exec` stops on a dialog or a timeout, the add-in stays until `unload`.
+`--new` opens an unsaved file, and `--close` closes it again without saving after the run.
+`--doc` also takes the name of an open file that was never saved, such as `Document2` (Word and Excel; PowerPoint
+cannot bring a presentation to the front by name). If `exec` stops on a dialog or a timeout, the add-in stays until
+`unload`.
 After the app restarts, Word and Excel load an add-in that was not unloaded; PowerPoint does not.
 
 ### Prompts
@@ -108,8 +112,9 @@ After the app restarts, Word and Excel load an add-in that was not unloaded; Pow
   Neither says which line.
   Some code that does not compile opens none, and the run fails with "the macro did not report back".
 - Any other message with one button, such as Excel's "can't open two workbooks with the same name" or a `MsgBox`
-  with only OK, is closed the same way. Its text comes in the error, or as a note (MCP: `closed`) when the macro
-  then finishes, and the MCP instructions ask the agent to tell you about it at the end.
+  with only OK, is closed the same way, within about a second while the macro runs (the tool looks once a second
+  instead of waiting for the macro, which waits on the message). Its text comes in the error, or as a note
+  (MCP: `closed`) when the macro then finishes, and the MCP instructions ask the agent to tell you about it at the end.
   A dialog with a choice (Yes and No, Debug, Save) you answer. Until then the tool sends the app nothing,
   because Excel quits on a command sent during a dialog.
   Leaving break mode needs the editor's English menu names, and telling Cancel and Stop apart English button
@@ -143,8 +148,13 @@ After the app restarts, Word and Excel load an add-in that was not unloaded; Pow
 
 ## Test
 
+From the project folder, without bytecode files (the folder may sync) or uv's build lines:
+
 ```bash
-PYTHONDONTWRITEBYTECODE=1 uv run --no-project --with-editable . --with pytest pytest -p no:cacheprovider
+# the tests
+PYTHONDONTWRITEBYTECODE=1 uv run -q --no-project --with-editable . --with pytest pytest -p no:cacheprovider
+# the command line of this checkout, with every edit (uvx --from runs a cached build)
+PYTHONDONTWRITEBYTECODE=1 uv run -q --no-project --with-editable . vba word --help
 ```
 
 ## Publish
