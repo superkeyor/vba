@@ -22,6 +22,8 @@ Leave the version in `pyproject.toml` alone: `publish.sh` bumps it.
 - Backups never go beside the original: Excel opens everything in its startup folder.
 - MCP mirrors the command line: a command or option goes in both.
 - Tests use generated files only. Never test on the user's macro files or documents; copy them first.
+  `tests/conftest.py` moves the Office folder into each test's own and refuses real AppleScript and the real
+  Office folder: publish.sh runs the tests, so either would make macOS ask Publish.app for a permission.
 - No personal paths or macros in this package.
 - Library macros (`vba/macros/APP.bas`, see `library.py`): add one only for a task that generated code keeps getting
   wrong or that comes up often. Public names `VBA...`, private `VBALib...`; arguments `As String`, returning text;

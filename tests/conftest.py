@@ -1,6 +1,37 @@
+import sys
+
 import pytest
 
-from vba import mac
+from vba import files, mac
+
+REAL_OFFICE = str(files.OFFICE)
+
+
+def refuse_office(event, args):
+    """The user's Office folder holds their macro files and the tool's own; tests stay out of it. Reading it
+    also makes macOS ask whatever runs the tests (Publish.app) for access to another app's data."""
+    if event in ("open", "os.remove", "os.rename", "os.mkdir", "os.listdir", "os.scandir", "shutil.copyfile") \
+            and args and str(args[0]).startswith(REAL_OFFICE):
+        raise PermissionError(f"a test reached the user's Office folder: {event} {args[0]}")
+
+
+sys.addaudithook(refuse_office)
+
+
+@pytest.fixture(autouse=True)
+def no_office(tmp_path, monkeypatch):
+    """Every Office location of the tool, in the test's own folder instead."""
+    office = tmp_path / "Office"
+    content = office / "User Content.localized"
+    folders = {key: content / folder.relative_to(mac.CONTENT) for key, folder in mac.FOLDERS.items()}
+    monkeypatch.setattr(files, "OFFICE", office)
+    monkeypatch.setattr(mac, "GROUP", office)
+    monkeypatch.setattr(mac, "CONTENT", content)
+    monkeypatch.setattr(mac, "RESULT", office / "vba_result.txt")
+    monkeypatch.setattr(mac, "LOADER", content / "Startup.localized/Excel/VBALoader.xlam")
+    monkeypatch.setattr(mac, "FOLDERS", folders)
+    for name in ("VBA_HOME", "VBA_WORD_FILE", "VBA_EXCEL_FILE", "VBA_POWERPOINT_FILE"):
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture(autouse=True)
