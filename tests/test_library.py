@@ -78,8 +78,8 @@ def test_run_needs_no_load(tmp_path, monkeypatch):
 
 def test_run_code_skips_checks_for_no_code(monkeypatch):
     monkeypatch.setattr(mac, "prepare", lambda h: None)
-    monkeypatch.setattr(core, "target", lambda *a: ("Document1", None, False))
-    monkeypatch.setattr(mac, "run", lambda host, code, macro, *a: f"{code!r} {macro}")
+    monkeypatch.setattr(core, "target", lambda *a: ("Document1", None))
+    monkeypatch.setattr(mac, "run", lambda host, code, macro, *a: (f"{code!r} {macro}", []))
     assert core.run_code(files.HOSTS["word"], "", "VBAReadText", new=True)["result"] == "'' VBAReadText"
 
 

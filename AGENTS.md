@@ -5,13 +5,16 @@ Read `README.md` first. `HELP` in `vba/cli.py` is the only command reference.
 - `source.py` handles VBA text, `files.py` Office files, `runner.py` the VBA that runs code, `core.py` the actions.
   `live.py` picks the live backend of the platform (`mac.py`; Windows to do). `cli.py` and `mcp.py` only translate.
 - Keep `pyopenvba` the only dependency, pinned exactly. No virtual environment in this folder.
-- Never click a dialog or change a macro security setting. The one exception is `mac.dismiss_vba_error`: after a run
-  of ours, a single Microsoft Visual Basic dialog with one button (a compile error), then Run > Reset.
+- Never click a dialog or change a macro security setting. The one exception is `mac.close_messages`: after an
+  action of ours, a single dialog with one button that is not Cancel or Stop (a message: a compile error, an Excel
+  alert, a `MsgBox` with OK), then Run > Reset if the VBA editor is in break mode; and a request for access to a
+  file, refused with Cancel (never granted: such files belong in `mac.FILES`). Other dialogs with a choice stay.
   Excel's `open workbook` and `Workbooks.Open` prompt; `AddIns` does not.
-- Test nothing that opens another dialog (`MsgBox`, a runtime error with Debug): only the user can close it.
+- Test nothing that opens a dialog with a choice (a runtime error with Debug, `MsgBox` with Yes and No): only
+  the user can close it.
   Compile errors may be tested live, on new files.
 - Send an app nothing while it shows a dialog or has not answered: Excel quits. All AppleScript to the app goes
-  through `tell`; System Events scripts only read windows, except in `mac.dismiss_vba_error`.
+  through `tell`; System Events scripts only read windows, except in `mac.close_messages`.
 - Never address an add-in by index, or touch one that is not `VBADev` or `VBALoader`: users have their own.
 - PowerPoint: `delete add in` fails, and a qualified macro name loads an unloaded add-in again.
 - Backups never go beside the original: Excel opens everything in its startup folder.

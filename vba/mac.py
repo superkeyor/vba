@@ -17,9 +17,12 @@ from . import Busy, VBAError, files, library, source
 from .files import running
 from .runner import RUNNER, build, decode
 
-GROUP = Path.home() / "Library/Group Containers/UBF8T346G9.Office"
+GROUP = files.OFFICE
 CONTENT = GROUP / "User Content.localized"
 RESULT = GROUP / "vba_result.txt"       # the apps may write here without asking
+FILES = GROUP / "vba" / files.WORK      # and read here: files that macros use, so that no app asks for access
+SNAPSHOTS = GROUP / "vba" / files.SNAPSHOTS     # Excel: the workbook before each run, saved by the runner
+ACCESS = "needs access to the file"     # the app asks for access to a file outside FILES
 LOADER = CONTENT / "Startup.localized/Excel/VBALoader.xlam"
 FOLDERS = {
     "word": CONTENT / "Startup.localized/Word",
@@ -116,8 +119,10 @@ def check_free(host):
         raise Busy(f"{host.app} is waiting on a dialog; answer it yourself: {shown}")
 
 
-# the VBA editor's own message after a run of ours: the only dialog the tool closes
-DISMISS = '''on run argv
+# a message with one button after an action of ours: the only dialogs the tool closes.
+# It needs no answer, so OK changes nothing but lets the app go on; Cancel or Stop would.
+# The one exception: a request for access to a file is refused with Cancel, and the file belongs in FILES.
+CLOSE = '''on run argv
 tell application "System Events" to tell process (item 1 of argv)
     set shown to {}
     repeat with w in windows
@@ -130,12 +135,18 @@ tell application "System Events" to tell process (item 1 of argv)
     if (count shown) is not 1 then return ""
     set w to item 1 of shown
     set texts to value of static texts of w
-    if (count texts) < 2 or item 1 of texts is not "Microsoft Visual Basic" then return ""
-    if (count buttons of w) is not 1 then return ""
     set o to ""
-    repeat with i from 2 to count texts
-        set o to o & (item i of texts) & " "
+    repeat with i from 1 to count texts
+        set t to item i of texts
+        if not (i is 1 and t is "Microsoft Visual Basic" and (count texts) > 1) then set o to o & t & " "
     end repeat
+    if o is "" then set o to name of w
+    if o contains (item 2 of argv) then
+        click button "Cancel" of w
+        return o
+    end if
+    if (count buttons of w) is not 1 then return ""
+    if (name of button 1 of w) is in {"Cancel", "Stop"} then return ""
     click button 1 of w
     return o
 end tell
@@ -156,21 +167,44 @@ end tell
 end run'''
 
 
-def dismiss_vba_error(host):
-    """Close the VBA editor's error message that a run of ours caused, and leave break mode.
+def close_message(host):
+    """Close the app's message if it shows exactly one dialog with one button that is not Cancel or Stop,
+    or refuse its request for access to a file.
 
-    Only a single dialog titled Microsoft Visual Basic with a single button (OK) is closed: a compile error.
-    Returns its text, or "" when the dialog is anything else, which is left for the user.
+    Returns its text, or "" when there is none or the dialog is anything else, which is left for the user.
     """
     try:
-        message = " ".join(osa(DISMISS, host.app, timeout=10).split())
+        return " ".join(osa(CLOSE, host.app, ACCESS, timeout=10).split())
     except (TimeoutError, VBAError):
         return ""
-    if not message:
-        return ""
-    time.sleep(1)
+
+
+def closed_note(host, closed):
+    """The lines that tell the user which messages the tool closed, for an error or a warning."""
+    note = "".join(f"\nthe tool closed {host.app}'s message: {m}" for m in closed)
+    if any(ACCESS in m for m in closed):
+        note += (f"\nthe tool refused the access with Cancel: copy the file into {FILES} "
+                 "(the app reads it there without asking), use that path, and run again")
+    return note
+
+
+def close_messages(host):
+    """Close the messages that an action of ours caused, one after another, and leave the VBA editor's break mode.
+
+    Returns their texts, [] when the first dialog is not one to close.
+    Raises Busy when a dialog that only the user may answer stays.
+    """
+    closed = []
+    for _ in range(5):
+        message = close_message(host)
+        if not message:
+            break
+        closed.append(message)
+        time.sleep(1)
+    if not closed:
+        return closed
     shown = dialogs(host)
-    for _ in range(5):          # Excel stops in break mode; Word and PowerPoint do not
+    for _ in range(5):          # a compile error stops Excel in break mode; Word and PowerPoint do not
         if "[break]" not in shown:
             break
         try:                    # the editor's menus take a moment to answer
@@ -180,12 +214,12 @@ def dismiss_vba_error(host):
         time.sleep(1)
         shown = dialogs(host)
     if shown:
-        raise Busy(f"{message}\n{host.app} still waits; answer it yourself: {shown}")
-    return message
+        raise Busy(f"{host.app} still waits; answer it yourself: {shown}" + closed_note(host, closed))
+    return closed
 
 
 def tell(host, body, *args, timeout=30):
-    """Run an AppleScript body in the app, never while it shows a dialog. A dialog is reported, never clicked."""
+    """Run an AppleScript body in the app, never while it shows a dialog. A dialog is reported, never clicked here."""
     check_free(host)
     script = (f'on run argv\nwith timeout of {timeout} seconds\ntell application "{host.app}"\n{body}\n'
               "end tell\nend timeout\nend run")
@@ -369,18 +403,50 @@ def same_file(name, path):
 def open_target(host, path):
     """Make path the active file and return its full name as the app gives it."""
     name = active(host)
-    if not same_file(name, path):
+    if same_file(name, path):
+        return name
+    if host.key == "excel" and bring_open_workbook(host, path):
+        how = "come to the front"
+    else:
         if path.suffix.lower() in files.MACRO_TYPES:
             raise VBAError(f"{path.name} can hold macros, so opening it may prompt: open it yourself first")
         subprocess.run(["open", "-a", host.app, str(path)], check=True)
-        for _ in range(30):
-            time.sleep(1)
+        how = "open"
+    for _ in range(30):
+        time.sleep(1)
+        try:
             name = active(host)
-            if same_file(name, path):
-                break
-        else:
-            raise VBAError(f"{path.name} did not become the active file (it is {name or 'none'})")
-    return name
+        except Busy:
+            closed = close_messages(host)
+            if not closed:
+                raise
+            raise VBAError(f"{host.app} did not open {path.name}" + closed_note(host, closed)) from None
+        if same_file(name, path):
+            return name
+    raise VBAError(f"{path.name} did not {how} as the active file (it is {name or 'none'})")
+
+
+def bring_open_workbook(host, path):
+    """Bring path to the front if Excel has it open; whether it does.
+
+    Excel knows a OneDrive workbook by its web address, and opening its local path again would open a second
+    one, which Excel refuses with a dialog. So does any other workbook of the same name.
+    """
+    listed = tell(host, '''set o to ""
+repeat with w in workbooks
+set o to o & (name of w) & tab & (full name of w) & linefeed
+end repeat
+return o''')
+    for line in filter(None, listed.split("\n")):
+        name, _, full = line.partition("\t")
+        full = posix(full)
+        if same_file(full, path):
+            tell(host, "activate object workbook (item 1 of argv)", name)
+            return True
+        if name.lower() == path.name.lower():
+            raise VBAError(f"Excel already has another workbook named {path.name} open ({full}): close it, "
+                           "or rename one of them")
+    return False
 
 
 def new_target(host):
@@ -392,9 +458,9 @@ def new_target(host):
     return name
 
 
-def run(host, code, macro, args, target, timeout, track=None):
+def run(host, code, macro, args, target, timeout, track=None, snapshot=""):
     nonce = files.stamp()
-    load(host, build(host, code, macro, args, target, nonce, RESULT, track))
+    load(host, build(host, code, macro, args, target, nonce, RESULT, track, snapshot))
     RESULT.unlink(missing_ok=True)
     command = f'run VB macro macro name "{MACRO[host.key]}"'
     if host.key == "excel":
@@ -402,17 +468,27 @@ def run(host, code, macro, args, target, timeout, track=None):
     elif host.key == "powerpoint":
         command += " list of parameters {}"
     check_free(host)        # so that a dialog seen below comes from this run
+    closed = []
     try:
         try:
             tell(host, command, timeout=timeout)
         except Busy:
-            message = dismiss_vba_error(host)
-            if not message:
+            closed = close_messages(host)
+            if not closed:
                 raise
-            if "hidden module" in message:
-                message += (" (Word and PowerPoint say this of any compile error: "
-                            "look for a typo or a name that does not exist)")
-            raise VBAError(f"{macro}: {message}") from None
+            # after a message such as a MsgBox the macro goes on; after a compile error it never ran
+            for _ in range(5):
+                time.sleep(1)
+                if RESULT.is_file():
+                    break
+                closed += close_messages(host)
+            else:
+                hint = ""
+                if any("hidden module" in m for m in closed):
+                    hint = ("\nWord and PowerPoint say \"hidden module\" of any compile error: "
+                            "look for a typo or a name that does not exist")
+                raise VBAError(f"{macro}: did not finish" + closed_note(host, closed) + hint) from None
+            time.sleep(0.5)     # the macro writes its report in one go, last
         if not RESULT.is_file():
             raise VBAError("the macro did not report back")
         lines = RESULT.read_text("ascii", "replace").splitlines()
@@ -422,21 +498,24 @@ def run(host, code, macro, args, target, timeout, track=None):
         raise VBAError("the report is not from this run")
     text = decode(lines[2]) if len(lines) > 2 else ""
     if lines[1] != "OK":
-        raise VBAError(f"{macro}: {text}")
-    return text
+        raise VBAError(f"{macro}: {text}" + closed_note(host, closed))
+    return text, closed
 
 
 def prepare(host):
-    """Before the app starts: Excel needs its loader add-in."""
+    """Before the app starts: Excel needs its loader add-in. Before a run: the folder for files that macros use."""
+    FILES.mkdir(parents=True, exist_ok=True)
     if host.key == "excel":
+        SNAPSHOTS.mkdir(parents=True, exist_ok=True)
         ensure_loader(host)
 
 
 def status(host):
+    FILES.mkdir(parents=True, exist_ok=True)
     on = running(host)
     shown = dialogs(host) if on else ""
     answer = {"app": host.app, "running": on, "loaded": "unknown" if shown else is_loaded(host),
-              "dev_file": dev_path(host).exists(), "dialog": shown}
+              "dev_file": dev_path(host).exists(), "dialog": shown, "work_files": str(FILES)}
     if host.key == "excel":
         answer["loader"] = LOADER.exists()
     return answer

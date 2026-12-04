@@ -3,6 +3,7 @@
 import io
 import json
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -49,6 +50,18 @@ def test_runner():
     source.procedures(text)
     with pytest.raises(VBAError, match="no macro Nope"):
         runner.build(WORD, CODE, "Nope", [], "Document1", "n1", "/r.txt")
+
+
+def test_runner_snapshot():
+    excel = files.HOSTS["excel"]
+    text = runner.build(excel, CODE, "Go", [], "/d/a.xlsx", "n1", "/r.txt", snapshot="/s/a-1.xlsx")
+    assert 'VBADevSnapshot("/s/a-1.xlsx")' in text and "ActiveWorkbook.SaveCopyAs p" in text
+    assert text.index("VBADevSnapshot(") < text.index("    Go")       # before the macro, after the target check
+    assert text.index("VBADevTarget()") < text.index("VBADevSnapshot(")
+    source.procedures(text)
+    assert "SaveCopyAs" not in runner.build(excel, CODE, "Go", [], "/d/a.xlsx", "n1", "/r.txt")
+    with pytest.raises(VBAError, match="for excel"):
+        runner.build(WORD, CODE, "Go", [], "/d/a.docx", "n1", "/r.txt", snapshot="/s/a.docx")
 
 
 def test_runner_keeps_braces_in_arguments():
@@ -99,22 +112,66 @@ def test_macro_files_are_not_opened(tmp_path, monkeypatch, suffix):
         mac.open_target(WORD, path)
 
 
-@pytest.mark.parametrize("suffix, in_place, copied", [
-    (".xlsx", False, True), (".xlsm", False, None), (".XLSB", False, None), (".xls", False, None), (".xltm", False, None), (".xlsm", True, False)])
-def test_excel_copy(tmp_path, monkeypatch, suffix, in_place, copied):
-    started = []
+@pytest.mark.parametrize("suffix", [".xlsx", ".xlsm"])
+def test_excel_uses_the_file_itself(tmp_path, monkeypatch, suffix):
     monkeypatch.setenv("VBA_HOME", str(tmp_path / "home"))
-    monkeypatch.setattr(mac, "start", lambda h: started.append(h))
-    monkeypatch.setattr(mac, "open_target", lambda h, p: p.name)
+    monkeypatch.setattr(mac, "start", lambda h: None)
+    monkeypatch.setattr(mac, "open_target", lambda h, p: str(p))
     path = tmp_path / f"a{suffix}"
     path.touch()
-    if copied is None:
-        with pytest.raises(VBAError, match="save it as .xlsx"):
-            core.target(files.HOSTS["excel"], str(path))
-        assert not started
-    else:
-        assert core.target(files.HOSTS["excel"], str(path), in_place=in_place)[2] is copied
-    assert (tmp_path / "home/copies").exists() is bool(copied)
+    assert core.target(files.HOSTS["excel"], str(path)) == (str(path), path)
+
+
+def excel_run(monkeypatch, tmp_path, run):
+    monkeypatch.setattr(mac, "prepare", lambda h: None)
+    monkeypatch.setattr(mac, "start", lambda h: None)
+    monkeypatch.setattr(mac, "open_target", lambda h, p: str(p))
+    monkeypatch.setattr(mac, "run", run)
+    mac.SNAPSHOTS.mkdir(parents=True, exist_ok=True)
+    path = tmp_path / "a.xlsx"
+    path.touch()
+    return path
+
+
+def test_excel_saves_a_snapshot_and_keeps_the_newest_two(tmp_path, monkeypatch):
+    given = []
+
+    def run(host, code, macro, args, target, timeout, track, snapshot):
+        given.append(snapshot)
+        Path(snapshot).touch()          # as the runner would
+        return "", []
+    path = excel_run(monkeypatch, tmp_path, run)
+    other = mac.SNAPSHOTS / "b-20200101-000000-000000.xlsx"
+    other.touch()
+    for _ in range(3):
+        answer = core.run_code(files.HOSTS["excel"], CODE, "Name", doc=str(path))
+    assert answer["snapshot"] == given[-1] and Path(given[-1]).parent == mac.SNAPSHOTS
+    assert sorted(mac.SNAPSHOTS.iterdir()) == sorted([Path(given[1]), Path(given[2]), other])
+
+
+def test_excel_error_names_the_snapshot(tmp_path, monkeypatch):
+    def run(host, code, macro, args, target, timeout, track, snapshot):
+        Path(snapshot).touch()
+        raise VBAError("Name: Error 9: Subscript out of range")
+    path = excel_run(monkeypatch, tmp_path, run)
+    with pytest.raises(VBAError, match=r"Subscript out of range\nthe workbook as it was before this run: .*a-.*\.xlsx"):
+        core.run_code(files.HOSTS["excel"], CODE, "Name", doc=str(path))
+
+    def no_snapshot(*a):
+        raise VBAError("could not save a snapshot of the workbook, so nothing was run")
+    monkeypatch.setattr(mac, "run", no_snapshot)
+    with pytest.raises(VBAError) as e:
+        core.run_code(files.HOSTS["excel"], CODE, "Name", doc=str(path))
+    assert "as it was before" not in str(e.value)
+
+
+def test_new_files_have_no_snapshot(monkeypatch):
+    given = []
+    monkeypatch.setattr(mac, "prepare", lambda h: None)
+    monkeypatch.setattr(core, "target", lambda *a: ("Book1", None))
+    monkeypatch.setattr(mac, "run", lambda *a: given.append(a[-1]) or ("", []))
+    assert "snapshot" not in core.run_code(files.HOSTS["excel"], CODE, "Name", new=True)
+    assert given == [""]
 
 
 def test_excel_load_needs_a_workbook(monkeypatch):
@@ -174,8 +231,8 @@ def test_excel_gets_its_loader_before_it_starts(monkeypatch):
     done = []
     monkeypatch.setattr(core, "check_dev", lambda *a: [])
     monkeypatch.setattr(mac, "ensure_loader", lambda h: done.append("loader"))
-    monkeypatch.setattr(core, "target", lambda *a: done.append("target") or ("Book1", None, False))
-    monkeypatch.setattr(mac, "run", lambda *a: "")
+    monkeypatch.setattr(core, "target", lambda *a: done.append("target") or ("Book1", None))
+    monkeypatch.setattr(mac, "run", lambda *a: ("", []))
     core.run_code(files.HOSTS["excel"], CODE, "Name", new=True)
     assert done == ["loader", "target"]
 
@@ -255,30 +312,155 @@ def test_mcp_stream(monkeypatch):
     assert [x.get("result", x.get("error", {}).get("code")) for x in lines] == [{}, -32700]
 
 
+NOSLEEP = type("T", (), {"sleep": staticmethod(lambda s: None)})
+
+
+def closing(monkeypatch, messages, sent):
+    """osa that closes the given messages one by one, then finds none."""
+    left = iter(messages)
+    monkeypatch.setattr(mac, "osa", lambda script, *a, **k: sent.append(script) or (
+        next(left, "") if script == mac.CLOSE else "reset"))
+
+
 @pytest.mark.parametrize("message, reset, after, raised", [
     ("", False, "", None),                                        # some other dialog: left alone
     ("Compile error:\n\nSyntax error", True, "", None),          # Excel: break mode, then reset
     ("Compile error in hidden module", False, "", None),         # Word and PowerPoint
     ("Compile error:", False, "[] Save?", Busy),                  # another dialog stays
 ])
-def test_compile_error_is_closed_and_reported(monkeypatch, message, reset, after, raised):
+def test_compile_error_is_closed_and_reported(monkeypatch, tmp_path, message, reset, after, raised):
     breaks = ["[x [break]] the VBA editor is in break mode"] * 2 if reset else []
     sent, shown = [], iter([""] + breaks + [after, after])     # free before the run
+    monkeypatch.setattr(mac, "RESULT", tmp_path / "result.txt")
     monkeypatch.setattr(mac, "load", lambda *a: None)
-    monkeypatch.setattr(mac, "time", type("T", (), {"sleep": staticmethod(lambda s: None)}))
+    monkeypatch.setattr(mac, "time", NOSLEEP)
     monkeypatch.setattr(mac, "dialogs", lambda h: next(shown))
 
     def busy(*a, **k):
         raise Busy("waiting on a dialog")
     monkeypatch.setattr(mac, "tell", busy)
-    monkeypatch.setattr(mac, "osa", lambda script, *a, **k: sent.append(script) or (message if script == mac.DISMISS else "reset"))
+    closing(monkeypatch, [message] if message else [], sent)
     expected = Busy if not message else raised or VBAError
     with pytest.raises(expected) as e:
         mac.run(WORD, CODE, "Name", [], "Document1", 60)
     if expected is VBAError:
-        assert str(e.value).startswith("Name: Compile error") and type(e.value) is VBAError
-        assert ("hidden module" in message) == ("say this of any compile error" in str(e.value))
-    assert sent == [mac.DISMISS] + ([mac.RESET] * 2 if reset else [])
+        assert str(e.value).startswith("Name: did not finish\nthe tool closed Microsoft Word's message: Compile error")
+        assert type(e.value) is VBAError
+        assert ("hidden module" in message) == ("of any compile error" in str(e.value))
+    if expected is Busy and message:
+        assert "the tool closed Microsoft Word's message: Compile error" in str(e.value)
+    resets = [mac.RESET] * 2 if reset else []
+    assert sent[:len(resets) + 2] == [mac.CLOSE, mac.CLOSE] + resets if message else sent == [mac.CLOSE]
+    assert mac.RESET not in sent[len(resets) + 2:]
+
+
+def test_macro_goes_on_after_its_message_is_closed(monkeypatch, tmp_path):
+    sent, result = [], tmp_path / "result.txt"
+    monkeypatch.setattr(mac, "RESULT", result)
+    monkeypatch.setattr(mac, "load", lambda *a: None)
+    monkeypatch.setattr(mac, "files", type("F", (), {"stamp": staticmethod(lambda: "N1")}))
+    monkeypatch.setattr(mac, "time", NOSLEEP)
+    monkeypatch.setattr(mac, "dialogs", lambda h: "")
+
+    def busy(*a, **k):
+        result.write_text("N1\nOK\ndone\n")       # the macro finishes once the message is gone
+        raise Busy("waiting on a dialog")
+    monkeypatch.setattr(mac, "tell", busy)
+    closing(monkeypatch, ["Saved."], sent)
+    assert mac.run(WORD, CODE, "Name", [], "Document1", 60) == ("done", ["Saved."])
+    assert not result.exists()
+
+
+def test_access_to_a_file_is_refused_and_explained(monkeypatch, tmp_path, files_folder):
+    sent, args, result = [], [], tmp_path / "result.txt"
+    monkeypatch.setattr(mac, "RESULT", result)
+    monkeypatch.setattr(mac, "load", lambda *a: None)
+    monkeypatch.setattr(mac, "files", type("F", (), {"stamp": staticmethod(lambda: "N1")}))
+    monkeypatch.setattr(mac, "time", NOSLEEP)
+    monkeypatch.setattr(mac, "dialogs", lambda h: "")
+
+    def busy(*a, **k):
+        result.write_text("N1\nERR\nerror 5152: no such file\n")   # the macro fails once access is refused
+        raise Busy("waiting on a dialog")
+    monkeypatch.setattr(mac, "tell", busy)
+    asked = 'Grant File Access Microsoft Word needs access to the file named "a.png".'
+    left = iter([asked])
+    monkeypatch.setattr(mac, "osa", lambda script, *a, **k: sent.append(script) or args.append(a) or next(left, ""))
+    with pytest.raises(VBAError) as e:
+        mac.run(WORD, CODE, "Name", [], "Document1", 60)
+    assert str(e.value).startswith("Name: error 5152")
+    assert f"the tool closed Microsoft Word's message: {asked}" in str(e.value)
+    assert f"refused the access with Cancel: copy the file into {files_folder}" in str(e.value)
+    assert args[0] == ("Microsoft Word", mac.ACCESS)
+
+
+def test_closed_messages_are_reported(monkeypatch, capsys):
+    monkeypatch.setattr(mac, "prepare", lambda h: None)
+    monkeypatch.setattr(core, "target", lambda *a: ("Document1", None))
+    monkeypatch.setattr(mac, "run", lambda *a: ("done", ["Saved."]))
+    assert core.run_code(WORD, CODE, "Name", new=True)["closed"] == ["Microsoft Word: Saved."]
+    monkeypatch.setattr(mac, "run", lambda *a: ("done", []))
+    assert "closed" not in core.run_code(WORD, CODE, "Name", new=True)
+    monkeypatch.setattr(core, "dev_source", lambda h: type("P", (), {"is_file": lambda s: True,
+                                                                     "read_text": lambda s, **k: CODE})())
+    monkeypatch.setattr(mac, "run", lambda *a: ("done", ["Saved."]))
+    cli.main(["word", "run", "Name", "--new"])
+    assert "note: the tool closed this message: Microsoft Word: Saved." in capsys.readouterr().err
+
+
+EXCEL = files.HOSTS["excel"]
+
+
+def test_excel_refuses_a_second_workbook_of_the_same_name(monkeypatch, tmp_path):
+    other, path = tmp_path / "x/a.xlsx", tmp_path / "y/A.xlsx"
+    for f in (other, path):
+        f.parent.mkdir()
+        f.touch()
+    monkeypatch.setattr(mac, "tell", lambda h, body, *a, **k: "" if "active" in body else f"Book1\tBook1\na.xlsx\t{other}\n")
+    monkeypatch.setattr(mac.subprocess, "run", lambda *a, **k: pytest.fail("opened"))
+    with pytest.raises(VBAError, match="already has another workbook named A.xlsx"):
+        mac.open_target(EXCEL, path)
+
+
+def test_excel_brings_an_open_workbook_to_the_front(monkeypatch, tmp_path):
+    """A OneDrive workbook goes by its web address: its local path would open a second one."""
+    path = tmp_path / "OneDrive/Work/My Book.xlsx"
+    path.parent.mkdir(parents=True)
+    path.touch()
+    web = "https://h-my.sharepoint.com/personal/me/Documents/Work/My%20Book.xlsx"
+    sent, front = [], iter(["Book1", web])
+
+    def tell(h, body, *a, **k):
+        sent.append((body, a))
+        if "active" in body:
+            return next(front)
+        return f"Book1\tBook1\nMy Book.xlsx\t{web}\n" if "repeat" in body else ""
+    monkeypatch.setattr(mac, "tell", tell)
+    monkeypatch.setattr(mac, "time", NOSLEEP)
+    monkeypatch.setattr(mac.subprocess, "run", lambda *a, **k: pytest.fail("opened"))
+    monkeypatch.setattr(mac, "same_file", lambda name, p: name == web)
+    assert mac.open_target(EXCEL, path) == web
+    assert ("activate object workbook (item 1 of argv)", ("My Book.xlsx",)) in sent
+
+
+def test_open_closes_the_message_it_causes(monkeypatch, tmp_path):
+    sent, path = [], tmp_path / "a.xlsx"
+    path.touch()
+    answers = iter(["", ""])                 # the active workbook, then the open workbooks: none
+
+    def tell(h, body, *a, **k):
+        try:
+            return next(answers)
+        except StopIteration:
+            raise Busy("waiting on a dialog") from None
+    monkeypatch.setattr(mac, "tell", tell)
+    monkeypatch.setattr(mac.subprocess, "run", lambda *a, **k: None)
+    monkeypatch.setattr(mac, "time", NOSLEEP)
+    monkeypatch.setattr(mac, "dialogs", lambda h: "")
+    closing(monkeypatch, ["Sorry, Excel can't open two workbooks with the same name at the same time."], sent)
+    with pytest.raises(VBAError, match="did not open a.xlsx\nthe tool closed Microsoft Excel's message: Sorry"):
+        mac.open_target(EXCEL, path)
+    assert sent == [mac.CLOSE, mac.CLOSE]
 
 
 def test_backend(monkeypatch):

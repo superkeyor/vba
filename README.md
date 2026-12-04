@@ -42,7 +42,7 @@ The server runs VBA in your open Office apps, so a client can do whatever VBA ca
 It mirrors the command line, so it can also change your macro files (`apply`, `remove`, `restore`) and permanently
 delete backups (`prune`). Code is text both ways, so `extract` has no `-o`.
 Have the client ask before it calls anything but `help`, `status`, `list` and `extract`.
-An Excel file given as `doc` is copied first, unless `in_place`; other files the code opens are not.
+Before each Excel run the workbook is saved as a snapshot, Excel's only undo; other files the code opens are not.
 
 ## How live loading works
 
@@ -66,7 +66,7 @@ The add-in also has a `VBALibrary` module with the tool's own macros, so `run` n
 ### Where the files go
 
 `OFFICE` is `~/Library/Group Containers/UBF8T346G9.Office`, and `CONTENT` is `OFFICE/User Content.localized`.
-`HOME` is the data folder in note 9 of `vba --help`.
+`HOME` is the data folder in note 9 of `vba --help`: on a Mac `OFFICE/vba`, unless `VBA_HOME` is set.
 
 | File | Location | Removed |
 |---|---|---|
@@ -74,10 +74,11 @@ The add-in also has a `VBALibrary` module with the tool's own macros, so `run` n
 | Excel dev add-in | `CONTENT/Add-Ins.localized/VBADev.xlam` | Same |
 | PowerPoint dev add-in | `CONTENT/Add-Ins.localized/VBADev.ppam` | Same |
 | Excel loader | `CONTENT/Startup.localized/Excel/VBALoader.xlam` | By `vba excel unload --loader`, with Excel closed |
-| Loaded code | `HOME/dev/APP.bas` | By `unload`, or at the end of `exec` |
+| Loaded code | `HOME/loaded-code/APP.bas` | By `unload`, or at the end of `exec` |
 | Macro result | `OFFICE/vba_result.txt` | After each run |
-| Excel copies of `--doc` | `HOME/copies/NAME-TIME.xlsx` | By `vba prune`, except open ones |
-| Backups by `apply`, `remove` and `restore` | `HOME/backups/NAME-TIME.EXT` | By `vba prune`, except the newest of each name |
+| Files for macros (pictures, exports) | `OFFICE/vba/work-files/` | By `vba prune`, except open ones |
+| Excel snapshots, before each run | `OFFICE/vba/excel-snapshots/NAME-TIME.xlsx` | After each run, all but the newest 2 of each name; the rest by `vba prune`, except the newest |
+| Macro file backups by `apply`, `remove` and `restore` | `HOME/macro-archives/NAME-TIME.EXT` | By `vba prune`, except the newest of each name |
 | Files being read or built | System temp folder | When the step ends |
 
 `--new` opens an unsaved file. If `exec` stops on a dialog or a timeout, the add-in stays until `unload`.
@@ -90,9 +91,14 @@ After the app restarts, Word and Excel load an add-in that was not unloaded; Pow
   Excel would prompt for an ordinary open, so the loader uses `AddIns`.
 - A document that can hold macros (such as `.docm`, `.xlsm`, `.xlsb`, `.pptm`, or the older `.doc`, `.xls` and `.ppt`)
   may prompt when opened.
-  The tool does not open it: open it yourself first. For Excel also use `--in-place`, or save it as `.xlsx`.
+  The tool does not open it: open it yourself first.
 - macOS asks to allow Accessibility (to see dialogs) and Automation (to control the app) for the terminal or
-  MCP client. Office may ask for access to other files that a macro opens.
+  MCP client.
+- Office asks for access to a file that a macro opens or saves outside its own folders, such as a picture
+  to insert or a PDF to export. The tool refuses with Cancel and
+  says so in the error, because granting means choosing the file in a file picker. Copy such files into
+  `~/Library/Group Containers/UBF8T346G9.Office/vba/work-files` (`status` shows it as `work_files`) first:
+  Office reads and writes there without asking, and `prune` clears it.
 
 ## Limits
 
@@ -101,9 +107,17 @@ After the app restarts, Word and Excel load an add-in that was not unloaded; Pow
   Excel names the error, such as "Syntax error"; Word and PowerPoint only say "Compile error in hidden module".
   Neither says which line.
   Some code that does not compile opens none, and the run fails with "the macro did not report back".
-- Any other dialog, such as a `MsgBox`, you answer. Until then the tool sends the app nothing,
+- Any other message with one button, such as Excel's "can't open two workbooks with the same name" or a `MsgBox`
+  with only OK, is closed the same way. Its text comes in the error, or as a note (MCP: `closed`) when the macro
+  then finishes, and the MCP instructions ask the agent to tell you about it at the end.
+  A dialog with a choice (Yes and No, Debug, Save) you answer. Until then the tool sends the app nothing,
   because Excel quits on a command sent during a dialog.
-  Closing the compile error needs the editor's English menu names; in another language, you reset it.
+  Leaving break mode needs the editor's English menu names, and telling Cancel and Stop apart English button
+  names; in another language, you reset it, and a lone Cancel may be pressed.
+- Excel opens no two workbooks of the same name: `run` and `exec` say so before they try. A workbook that is
+  already open is brought to the front instead, also when Excel knows it by its OneDrive web address.
+- OneDrive and SharePoint files: in a macro, `FullName` and `Path` are web addresses, so an export or `SaveAs`
+  built from them goes to SharePoint. Give macros explicit local paths, and check the file on disk after a save.
 - An endless loop blocks the app.
 - Excel: `load` needs an open workbook; a hidden one such as PERSONAL.XLSB does not count.
   `run` and `exec` open theirs first.
@@ -111,7 +125,8 @@ After the app restarts, Word and Excel load an add-in that was not unloaded; Pow
 - `--track on` or `off` is Word only. Without it the document keeps its own setting.
   Word does not mark every change (some formatting and objects).
   The setting is put back after the run or an error, but not if you stop the macro from a dialog.
-- Undo of what a macro did: in Word and PowerPoint each run is one step. Excel has none.
+- Undo of what a macro did: in Word and PowerPoint each run is one step. Excel has none, so the tool keeps
+  snapshots of the workbook from before the last 2 runs instead.
   Files a macro writes or deletes cannot be undone.
 - No breakpoints or stepping; use the VBA editor for those.
 

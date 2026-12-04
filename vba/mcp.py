@@ -17,7 +17,6 @@ WHERE = {
     "args": {"type": "array", "items": TEXT, "description": "Passed as text"},
     "doc": {"type": "string", "description": "Full path of the file to run on. Give this or new."},
     "new": {"type": "boolean", "description": "Run on a new blank file, left open"},
-    "in_place": {"type": "boolean", "description": "Excel: use the file itself instead of a copy"},
     "track": {"type": "string", "enum": ["on", "off"],
               "description": "Word: Track Changes for the run, then as it was; default as the document has it"},
     "timeout": {"type": "integer", "minimum": 1, "maximum": 600},
@@ -28,17 +27,24 @@ MODULE = {"type": "string", "description": "Module, when the names do not tell w
 CODE = {"type": "string", "description": "VBA source of a standard module"}
 
 INSTRUCTIONS = (
-    "Runs VBA in the user's own Word, Excel or PowerPoint on a Mac, and changes their macro files. Show the user the "
-    "code before its first run on a real file. For a task that a macro from list with library does, run that instead. "
+    "Runs VBA in the user's own Word, Excel or PowerPoint on a Mac, and changes their macro files. "
+    "For a task that a macro from list with library does, run that instead. "
     "Word and PowerPoint change the open file, and each run is one undo step. "
-    "Excel works on a copy because it cannot undo macros, unless in_place. Unload when done. "
+    "Excel changes the open workbook too, but cannot undo a macro: before each run the tool saves a snapshot, "
+    "named in the answer and in an error. Nothing is saved; the macro or the user saves. Unload when done. "
     "Before apply, remove, restore or prune: run it with dry_run, show the user the result, and wait for their OK. "
-    "They quit the app themselves. A compile error comes back as the error; any other dialog is reported, never "
-    "clicked, for the user to answer. Call help for the workflow and limits."
+    "They quit the app themselves. A message with one button, such as a compile error or an Excel alert, is closed "
+    "and its text comes back in closed, or in the error as 'the tool closed'; at the end of your reply, tell the "
+    "user each message the tool closed and what it said. A dialog with a choice is reported, never clicked, for "
+    "the user to answer. Files a macro reads or writes, such as pictures to insert or PDFs to export, go in the "
+    "work_files folder that status shows: copy them there first and use that path, or the app asks for access, which "
+    "the tool refuses. On OneDrive a file's FullName and Path are web addresses: give a macro explicit local paths, "
+    "and after a save check the file on disk. "
+    "Call help for the workflow and limits."
 )
 
 HELP = """\
-Here the commands are tools of the same names, and an option such as --in-place is in_place.
+Here the commands are tools of the same names, and an option such as --dry-run is dry_run.
 Code is text both ways, not a file, so extract has no -o. The rest is the command line help:
 
 """ + cli.HELP
@@ -80,8 +86,8 @@ TOOLS = {
                 {"app": APP, "backup": {"type": "string", "description": "Name from the list; leave out to list"},
                  "file": FILE, "dry_run": DRY_RUN}, ["app"], False,
                 lambda h, a: core.restore(h, a.get("backup"), a.get("file"), a.get("dry_run", False))),
-    "prune": ("Permanently delete this tool's old backups and Excel copies, except the newest backup of each file name "
-              "and copies that are open. Macros are not touched.",
+    "prune": ("Permanently delete this tool's old backups, Excel snapshots and files for macros, except the newest "
+              "backup and snapshot of each file name and files that are open. Macros are not touched.",
               {"days": {"type": "integer", "minimum": 0, "maximum": 36500,
                         "description": "Delete only what is at least this old; default 30"}, "dry_run": DRY_RUN},
               [], False, lambda h, a: core.prune(a.get("days", 30), a.get("dry_run", False))),
@@ -91,7 +97,7 @@ KINDS = {"string": str, "array": list, "boolean": bool, "integer": int}
 
 def where(a):
     return {"doc": a.get("doc"), "new": a.get("new", False), "timeout": a.get("timeout", 60),
-            "track": a.get("track"), "in_place": a.get("in_place", False)}
+            "track": a.get("track")}
 
 
 def check(args, properties, required):

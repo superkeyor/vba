@@ -1,6 +1,7 @@
 import json
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -39,7 +40,7 @@ def test_round_trip(app, tmp_path):
     after = path.read_bytes()
     assert not core.apply(host, NEW, path)["files"][0]["changed"]
     assert path.read_bytes() == after
-    assert list(path.parent.glob(".vba-*")) == [] and len(list((tmp_path / "home/backups").iterdir())) == 1
+    assert list(path.parent.glob(".vba-*")) == [] and len(list((tmp_path / "home" / files.ARCHIVES).iterdir())) == 1
 
 
 def test_powerpoint_source_and_addin_stay_in_step(tmp_path):
@@ -130,24 +131,45 @@ def test_damaged_backup_is_not_restored(tmp_path):
 def test_prune(tmp_path):
     home = tmp_path / "home"
     names = {
-        "backups": ["a-20200101-000000-000000.dotm", "a-20200102-000000-000000.dotm", "b-20200101-000000-000000.dotm",
+        files.ARCHIVES: ["a-20200101-000000-000000.dotm", "a-20200102-000000-000000.dotm", "b-20200101-000000-000000.dotm",
                     "mine.dotm", "c-20209999-000000-000000.dotm"],
-        "copies": ["x-20200101-000000-000000.xlsx", "o-20200101-000000-000000.xlsx", "~$o-20200101-000000-000000.xlsx",
-                   f"new-{files.stamp()}.xlsx"],
     }
     for folder, found in names.items():
         (home / folder).mkdir(parents=True)
         for name in found:
             (home / folder / name).touch()
-    expected = {"a-20200101-000000-000000.dotm", "x-20200101-000000-000000.xlsx"}
+    expected = {"a-20200101-000000-000000.dotm"}
     assert {files.Path(f).name for f in core.prune(dry_run=True)["files"]} == expected
-    assert len(list(home.rglob("*.*"))) == 9
+    assert len(list(home.rglob("*.*"))) == 5
     core.prune()
     assert {p.name for p in home.rglob("*.*")} == {n for found in names.values() for n in found} - expected
     assert core.prune()["files"] == []
     for days in (-1, 999999999):
         with pytest.raises(VBAError, match="0 to 36500"):
             core.prune(days)
+
+
+def test_prune_files_for_macros(tmp_path, monkeypatch, files_folder):
+    monkeypatch.setenv("VBA_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(core.live, "folder", lambda name: files_folder if name == "FILES" else None)
+    (files_folder / "sub").mkdir(parents=True)
+    for name in ("a.png", "sub/b.png", "open.docx", "~$open.docx"):
+        (files_folder / name).touch()
+    assert core.prune(days=1)["files"] == []        # new ones stay
+    expected = {"a.png", "sub/b.png"}             # an open file and its lock file stay
+    assert {Path(f).relative_to(files_folder).as_posix() for f in core.prune(days=0, dry_run=True)["files"]} == expected
+    core.prune(days=0)
+    assert {p.relative_to(files_folder).as_posix() for p in files_folder.rglob("*.*")} == {"open.docx", "~$open.docx"}
+
+
+def test_prune_snapshots(tmp_path, monkeypatch):
+    monkeypatch.setenv("VBA_HOME", str(tmp_path / "home"))
+    folder = tmp_path / files.SNAPSHOTS
+    folder.mkdir()
+    monkeypatch.setattr(core.live, "folder", lambda name: folder if name == "SNAPSHOTS" else None)
+    for name in ("a-20200101-000000-000000.xlsx", "a-20200102-000000-000000.xlsx", "b-20200101-000000-000000.xlsx"):
+        (folder / name).touch()
+    assert [Path(f).name for f in core.prune()["files"]] == ["a-20200101-000000-000000.xlsx"]   # the newest stays
 
 
 def test_remove_looks_in_all_modules(tmp_path):

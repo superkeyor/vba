@@ -3,7 +3,6 @@
 import difflib
 import os
 import re
-import shutil
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -52,7 +51,7 @@ def read_code(path):
 
 
 def dev_source(host):
-    return files.home() / "dev" / f"{host.key}.bas"
+    return files.home() / files.LOADED / f"{host.key}.bas"
 
 
 def list_macros(host, file=None, library_only=False):
@@ -119,32 +118,24 @@ def load(host, code):
     return {"loaded": str(path), "warnings": warnings}
 
 
-def target(host, doc=None, new=False, in_place=False):
-    """(full name of the active target, the path used, whether it is a copy)"""
+SNAPSHOTS_KEPT = 2      # per workbook name: Excel's undo for the last runs
+
+
+def target(host, doc=None, new=False):
+    """(full name of the active target, its path or None for a new file)"""
     if new == bool(doc):
         raise VBAError("say what to run on: --doc PATH or --new")
     backend = live.backend()
+    backend.start(host)
     if new:
-        backend.start(host)
-        return backend.new_target(host), None, False
+        return backend.new_target(host), None
     path = Path(doc).expanduser().resolve()
     if not path.is_file():
         raise VBAError(f"no such file: {path}")
-    copied = host.key == "excel" and not in_place
-    if copied and path.suffix.lower() in files.MACRO_TYPES:
-        raise VBAError(f"{path.name} can hold macros, so opening a copy may prompt: save it as .xlsx and use that, "
-                       "or open it yourself and use --in-place (changes the file)")
-    backend.start(host)
-    if copied:
-        folder = files.home() / "copies"
-        folder.mkdir(parents=True, exist_ok=True)
-        copy = folder / f"{path.stem}-{files.stamp()}{path.suffix}"
-        shutil.copy2(path, copy)
-        path = copy
-    return backend.open_target(host, path), path, copied
+    return backend.open_target(host, path), path
 
 
-def run_code(host, code, macro, args=(), doc=None, new=False, in_place=False, timeout=60, track=None):
+def run_code(host, code, macro, args=(), doc=None, new=False, timeout=60, track=None):
     if track not in (None, "on", "off"):
         raise VBAError("--track: on or off")
     if track and host.key != "word":
@@ -157,9 +148,32 @@ def run_code(host, code, macro, args=(), doc=None, new=False, in_place=False, ti
     backend = live.backend()
     # before the target, which would start the app without it
     backend.prepare(host)
-    name, path, copied = target(host, doc, new, in_place)
-    result = backend.run(host, source.normalize(code), macro, list(args), name, timeout, track)
-    return {"result": result, "target": str(path or name), "copy": copied, "warnings": warnings}
+    name, path = target(host, doc, new)
+    # Excel cannot undo a macro: the workbook as it was, unsaved changes too, instead
+    snapshot = backend.SNAPSHOTS / f"{path.stem}-{files.stamp()}{path.suffix}" if host.key == "excel" and path else None
+    try:
+        result, closed = backend.run(host, source.normalize(code), macro, list(args), name, timeout, track,
+                                     str(snapshot or ""))
+    except VBAError as e:
+        if snapshot and snapshot.is_file():
+            raise type(e)(f"{e}\nthe workbook as it was before this run: {snapshot}") from None
+        raise
+    finally:
+        if snapshot:
+            trim_snapshots(snapshot.parent, path.name)
+    answer = {"result": result, "target": str(path or name), "warnings": warnings}
+    if snapshot:
+        answer["snapshot"] = str(snapshot)
+    if closed:
+        answer["closed"] = [f"{host.app}: {m}" for m in closed]
+    return answer
+
+
+def trim_snapshots(folder, name, keep=SNAPSHOTS_KEPT):
+    """Delete all but the newest snapshots of a workbook name."""
+    mine = [path for path, original, _ in files.stamped(folder) if original.lower() == name.lower()]
+    for path in mine[keep:]:
+        path.unlink(missing_ok=True)
 
 
 def run(host, macro, args=(), **where):
@@ -287,7 +301,7 @@ def remove(host, names, file=None, module=None, dry_run=False):
 def restore(host, name=None, file=None, dry_run=False):
     """List the backups of a macro file, or put one back as the whole file."""
     path = macro_file(host, file)
-    found = {p.name: p for p, original, _ in files.stamped("backups") if original == path.name}
+    found = {p.name: p for p, original, _ in files.stamped(files.ARCHIVES) if original == path.name}
     if not name:
         return {"file": str(path), "backups": list(found)}
     if name not in found:
@@ -312,17 +326,27 @@ def restore(host, name=None, file=None, dry_run=False):
 
 
 def prune(days=30, dry_run=False):
-    """Delete old backups and Excel copies, but never the newest backup of a file or a copy that is open."""
+    """Delete old backups, Excel snapshots and files for macros, but never the newest backup or snapshot of a
+    file or a file that is open."""
     if not 0 <= days <= 36500:
         raise VBAError("--days: 0 to 36500")
     limit = datetime.now() - timedelta(days=days)
-    kept, old = set(), []
-    for path, original, when in files.stamped("backups"):
-        if original in kept and when <= limit:
-            old.append(path)
-        kept.add(original)
-    old += [path for path, _, when in files.stamped("copies")
-            if when <= limit and not path.with_name("~$" + path.name).exists()]
+    old = []
+    for folder in (files.ARCHIVES, live.folder("SNAPSHOTS")):
+        kept = set()
+        for path, original, when in files.stamped(folder) if folder else ():
+            if original in kept and when <= limit:
+                old.append(path)
+            kept.add(original)
+    shared = live.folder("FILES")
+    if shared and shared.is_dir():
+        for path in sorted(shared.rglob("*")):
+            if path.is_symlink() or not path.is_file() or path.name.startswith("~$"):
+                continue
+            info = path.stat()      # when it came into the folder: a copy may keep an old modification time
+            when = datetime.fromtimestamp(max(info.st_mtime, getattr(info, "st_birthtime", 0)))
+            if when <= limit and not path.with_name("~$" + path.name).exists():
+                old.append(path)
     if not dry_run:
         for path in old:
             path.unlink()

@@ -55,13 +55,22 @@ HOSTS = {
 }
 
 
+# Office's shared folder on a Mac: its apps read and write here without asking for access
+OFFICE = Path.home() / "Library/Group Containers/UBF8T346G9.Office"
+# the tool's folders in home(); on a Mac WORK and SNAPSHOTS are always in OFFICE / "vba", where Office never asks
+WORK = "work-files"             # pictures a macro reads, exports it writes
+SNAPSHOTS = "excel-snapshots"   # the workbook before each Excel run
+ARCHIVES = "macro-archives"     # macro files before apply, remove and restore change them
+LOADED = "loaded-code"          # source of the code currently loaded
+
+
 def home():
-    """Backups, working copies and the loaded dev source."""
+    """ARCHIVES and LOADED; on a Mac by default the folder of WORK and SNAPSHOTS too."""
     path = os.environ.get("VBA_HOME")
     if path:
         return Path(path).expanduser()
     if sys.platform == "darwin":
-        return Path.home() / "Library/Application Support/vba"
+        return OFFICE / "vba"
     if sys.platform == "win32":
         return Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local")) / "vba"
     return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "vba"
@@ -192,7 +201,7 @@ class Project:
 
 def backup(path):
     """Outside the original's folder: Office opens whatever lies in a startup folder."""
-    folder = home() / "backups"
+    folder = home() / ARCHIVES
     folder.mkdir(parents=True, exist_ok=True)
     copy = folder / f"{path.stem}-{stamp()}{path.suffix}"
     shutil.copy2(path, copy)
@@ -202,7 +211,10 @@ def backup(path):
 
 
 def stamped(folder):
-    """(path, original name, time) of the files that this tool put in a folder of its own, newest first."""
+    """(path, original name, time) of the files that this tool put in a folder of its own, newest first.
+
+    folder: a name in home(), or a full path.
+    """
     found = []
     for path in (home() / folder).glob("*"):
         m = STAMPED.fullmatch(path.name)

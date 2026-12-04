@@ -13,8 +13,8 @@ Usage:
     vba APP list [--file FILE] [--library]
     vba APP extract MACRO... [--file FILE] [-o OUT.bas]
     vba APP load CODE.bas
-    vba APP run MACRO [ARG...] (--doc DOC | --new) [--track on|off] [--in-place] [--timeout SEC]
-    vba APP exec CODE.bas MACRO [ARG...] (--doc DOC | --new) [--track on|off] [--in-place] [--timeout SEC]
+    vba APP run MACRO [ARG...] (--doc DOC | --new) [--track on|off] [--timeout SEC]
+    vba APP exec CODE.bas MACRO [ARG...] (--doc DOC | --new) [--track on|off] [--timeout SEC]
     vba APP unload [--loader]
     vba APP apply CODE.bas [--file FILE] [--module NAME] [--dry-run]
     vba APP remove MACRO... [--file FILE] [--module NAME] [--dry-run]
@@ -34,7 +34,8 @@ Usage:
     remove          Delete macros from your macro file (the app must be closed)
     restore         List the backups of your macro file, or put one back (then the app must be closed)
     status          Whether the app runs, the add-in is loaded, or a dialog is open
-    prune           Permanently delete this tool's old backups and Excel copies; your macros are not touched
+    prune           Permanently delete this tool's old backups, Excel snapshots and files for macros; your
+                    macros are not touched
     mcp             Serve all the other commands as an MCP server
     help            Show this help
     --file FILE     Macro file (default: Normal.dotm, PERSONAL.XLSB)
@@ -42,7 +43,6 @@ Usage:
     --doc DOC       Run on this file, opened if needed
     --new           Run on a new blank file, left open
     --track on|off  Word: Track Changes for the run, then as it was (default: as the document has it)
-    --in-place      Excel: use the file itself instead of a copy
     --timeout SEC   How long a macro may take, 1 to 600 (default: 60)
     --loader        Excel: also remove the loader add-in
     --module NAME   Module, when the names do not tell which one
@@ -64,10 +64,12 @@ Notes:
     2. PowerPoint has no default macro file: use --file or VBA_POWERPOINT_FILE.
        VBA_WORD_FILE and VBA_EXCEL_FILE replace the other defaults.
     3. A .pptm with a .ppam beside it: apply and remove change both; restore puts back one file at a time.
-    4. Excel cannot undo a macro, so run and exec work on a copy of --doc. Word and PowerPoint use the file itself.
+    4. run and exec change the open file and do not save it; the macro or you save it.
        In Word and PowerPoint each run is one undo step, also after an error.
+       Excel cannot undo a macro, so before each run it saves a snapshot of the workbook, unsaved changes too,
+       in excel-snapshots/ (note 9), and keeps the newest 2 of each workbook name. An error names the one from
+       before the run. To go back, close the workbook without saving and open the snapshot, or copy it over the file.
        Opening a file that can hold macros (.docm, .xlsm, .xls, .pptm and so on) may prompt, so open it yourself first.
-       In Excel also use --in-place, or save it as .xlsx.
     5. run or exec: exec reads CODE.bas every time, so use it to edit and test. run does not read the file again:
        after an edit, load it first. Use load and run for several macros of the same code, then unload.
        exec replaces what was loaded, and unloads it too, also after an error, but not while a dialog or timeout blocks.
@@ -77,16 +79,28 @@ Notes:
        remove also takes the comments right above a macro, and names the macros that still use it.
     8. apply and remove back up, check the result, then swap the file in one step. Undo is restore, which puts back
        the whole file, not only the macros, and backs up the current one first.
-    9. Backups (backups/) and Excel copies (copies/) stay until prune, which keeps the newest backup of each file name
-       and copies that are open. They are here, unless VBA_HOME is set:
-       Mac          ~/Library/Application Support/vba
+    9. The tool's folders: work-files/ (note 12), excel-snapshots/ (note 4), macro-archives/ (backups of macro
+       files, note 8) and loaded-code/ (the source of what is loaded). prune deletes what is old in the first
+       three, but keeps the newest snapshot and backup of each file name and files that are open.
+       They are here; VBA_HOME moves macro-archives/ and loaded-code/, but on a Mac never the other two:
+       Mac          ~/Library/Group Containers/UBF8T346G9.Office/vba
        Windows      %LOCALAPPDATA%\\vba
        Linux        ~/.local/share/vba
-    10. A compile error's message is closed and returned as the error. Any other dialog is reported, never
-        clicked, and nothing more is sent to the app until it is gone.
+    10. A message with one button that a run or open causes (a compile error, an Excel alert, a MsgBox with OK)
+        is closed. Its text comes in the error ("the tool closed ..."), or as a note if the macro then finishes
+        (closed in MCP).
+        A dialog with a choice is reported, never clicked, and nothing more is sent to the app until it is gone.
         Seeing it needs the Accessibility permission, so live actions do too.
     11. The tool's own macros (list --library) are in every dev add-in, and run needs no load for them:
         vba word run VBAReplaceAll old new --doc t.docx. Code given to load or exec cannot reuse their names.
+    12. Files that a macro reads or writes, such as a picture to insert or a PDF to export, go in work-files/,
+        which status shows as work_files: copy them there first, give the macro that full path, and move exports
+        out afterwards.
+        Anywhere else the app asks for access to the file; the tool refuses it with Cancel, and the error says so.
+    13. A file on OneDrive or SharePoint: the app knows it by its web address, so FullName and Path in a macro are
+        web addresses, and an export or SaveAs built from them goes there. Give every path explicitly.
+        --doc with its local path brings it to the front if it is open. After a macro saves, check the file on
+        disk: the open file does not show where it was saved.
 
 Example:
     Fix a macro you already have:
@@ -124,7 +138,6 @@ def parser():
             a.add_argument("--doc")
             a.add_argument("--new", action="store_true")
             a.add_argument("--track", choices=("on", "off"))
-            a.add_argument("--in-place", action="store_true")
             a.add_argument("--timeout", type=int, default=60)
         return a
 
@@ -187,13 +200,17 @@ def do(o):
         warn(answer)
         print(f"loaded {answer['loaded']}")
     elif o.action in ("run", "exec"):
-        where = {"doc": o.doc, "new": o.new, "in_place": o.in_place, "timeout": o.timeout, "track": o.track}
+        where = {"doc": o.doc, "new": o.new, "timeout": o.timeout, "track": o.track}
         if o.action == "run":
             answer = core.run(host, o.macro, o.args, **where)
         else:
             answer = core.execute(host, core.read_code(o.code), o.macro, o.args, **where)
         warn(answer)
-        print(f"ran {o.macro} on {answer['target']}{' (a copy)' if answer['copy'] else ''}", file=sys.stderr)
+        for m in answer.get("closed", []):
+            print(f"note: the tool closed this message: {m}", file=sys.stderr)
+        if "snapshot" in answer:
+            print(f"note: the workbook as it was before this run: {answer['snapshot']}", file=sys.stderr)
+        print(f"ran {o.macro} on {answer['target']}", file=sys.stderr)
         if answer["result"]:
             print(answer["result"])
     elif o.action == "unload":

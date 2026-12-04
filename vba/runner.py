@@ -1,7 +1,8 @@
 """The VBA that runs the user's code: the same on every platform.
 
 A caller is added to the code. It checks that the active file is the target, makes the run one undo step
-where the app allows, turns Track Changes on or off if asked, catches errors and reports to a file.
+where the app allows, or in Excel saves a snapshot of the workbook first, turns Track Changes on or off if asked,
+catches errors and reports to a file.
 """
 
 import re
@@ -25,6 +26,7 @@ Public Sub {runner}()
         VBADevReport "ERR", "the active file is not the target; nothing was run"
         Exit Sub
     End If
+    {snapshot}
     {undo}
     {track}
     {call}
@@ -40,7 +42,7 @@ VBADevFail:
     {untrack}
     {undone}
 End Sub
-{undocode}
+{undocode}{snapcode}
 Private Sub VBADevUntrack(doc As Object, was As Boolean)
     On Error Resume Next
     doc.TrackRevisions = was
@@ -107,6 +109,19 @@ End Sub
     "powerpoint": "",
     "excel": "",
 }
+# Excel instead of undo: a copy of the workbook as it is, unsaved changes too, before the macro changes it
+SNAPSHOT = """vbaDevText = VBADevSnapshot({path})
+    If vbaDevText <> "" Then
+        VBADevReport "ERR", "could not save a snapshot of the workbook, so nothing was run: " & vbaDevText
+        Exit Sub
+    End If"""
+SNAPSHOT_CODE = '''
+Private Function VBADevSnapshot(p As String) As String
+    On Error Resume Next
+    ActiveWorkbook.SaveCopyAs p
+    If Err.Number <> 0 Then VBADevSnapshot = "Error " & Err.Number & ": " & Err.Description
+End Function
+'''
 TRACK = """Set vbaDevDoc = ActiveDocument
     vbaDevWas = vbaDevDoc.TrackRevisions
     vbaDevDoc.TrackRevisions = {onoff}"""
@@ -136,11 +151,14 @@ def decode(text):
     return units.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
 
 
-def build(host, code, macro, args, target, nonce, result, track=None):
+def build(host, code, macro, args, target, nonce, result, track=None, snapshot=""):
     """The code with a caller that checks the target, catches errors and reports to the file result.
 
     target is the full name of the file to run on, or the name of a new one.
+    snapshot, Excel only: where to save a copy of the workbook before the macro runs.
     """
+    if snapshot and host.key != "excel":
+        raise VBAError("a snapshot is for excel")
     known = source.procedures(code) + [p for p in source.procedures(library.code(host)) if not p.private]
     procs = {p.name.lower(): p for p in known if not p.kind.startswith("property")}
     proc = procs.get(macro.lower())
@@ -157,6 +175,8 @@ def build(host, code, macro, args, target, nonce, result, track=None):
         "undo": UNDO[host.key][0], "undone": UNDO[host.key][1],
         "undocode": UNDO_CODE[host.key].replace("{title}", literal(f"VBA {proc.name}"[:60])),
         "name": literal("" if saved else target), "result": literal(str(result)), "nonce": literal(nonce),
+        "snapshot": SNAPSHOT.replace("{path}", literal(str(snapshot))) if snapshot else "",
+        "snapcode": SNAPSHOT_CODE if snapshot else "",
     }
     # in one pass: a value may itself hold braces
     text = re.sub(r"\{(\w+)\}", lambda m: values[m[1]], RUNNER_CODE)
