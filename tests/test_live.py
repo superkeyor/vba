@@ -189,9 +189,28 @@ def test_excel_load_needs_a_workbook(monkeypatch):
 def test_exec_unloads_after_an_error(monkeypatch):
     done = []
     monkeypatch.setattr(core, "unload", lambda host: done.append(host))
-    with pytest.raises(VBAError, match="no macro"):
-        core.execute(WORD, CODE, "Nope", new=True)
+
+    def fails(*a, **k):
+        raise VBAError("Name: Error 6: Overflow")
+    monkeypatch.setattr(core, "run_code", fails)
+    with pytest.raises(VBAError, match="Overflow"):
+        core.execute(WORD, CODE, "Name", new=True)
     assert done == [WORD]
+
+
+@pytest.mark.parametrize("where, message", [
+    ({"new": True, "macro": "Nope"}, "no macro Nope"),
+    ({"doc": "Document1", "close": True}, "--close is for --new"),
+    ({}, "say what to run on"),
+    ({"new": True, "timeout": 0}, "1 to 600"),
+])
+def test_exec_sends_nothing_after_a_mistake_in_what_it_was_given(monkeypatch, where, message):
+    """Not even an unload: the app may run, with the user's own work in it."""
+    monkeypatch.setattr(core, "unload", lambda host: pytest.fail("unloaded"))
+    monkeypatch.setattr(live, "backend", lambda: pytest.fail("reached the app"))
+    macro = where.pop("macro", "Name")
+    with pytest.raises(VBAError, match=message):
+        core.execute(WORD, CODE, macro, **where)
 
 
 def test_nothing_is_sent_during_a_dialog(monkeypatch):

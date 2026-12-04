@@ -138,11 +138,14 @@ def target(host, doc=None, new=False):
     return backend.open_target(host, path), path
 
 
-def run_code(host, code, macro, args=(), doc=None, new=False, timeout=60, track=None, close=False):
+def check_run(host, code, macro, args=(), doc=None, new=False, timeout=60, track=None, close=False):
+    """Everything about a run that needs no app, so that a mistake sends it nothing. Returns the warnings."""
     if track not in (None, "on", "off"):
         raise VBAError("--track: on or off")
     if track and host.key != "word":
         raise VBAError("--track is for word")
+    if new == bool(doc):
+        raise VBAError("say what to run on: --doc PATH or --new")
     if close and not new:
         raise VBAError("--close is for --new")
     if not 1 <= timeout <= 600:
@@ -150,6 +153,13 @@ def run_code(host, code, macro, args=(), doc=None, new=False, timeout=60, track=
     warnings = check_dev(host, code) if code.strip() else []     # none: a library macro
     # fail on a wrong macro name before anything opens
     runner.build(host, code, macro, args, "", "", "")
+    return warnings
+
+
+def run_code(host, code, macro, args=(), doc=None, new=False, timeout=60, track=None, close=False, warnings=None):
+    """warnings: those of check_run, when the caller has checked already."""
+    if warnings is None:
+        warnings = check_run(host, code, macro, args, doc, new, timeout, track, close)
     backend = live.backend()
     # before the target, which would start the app without it
     backend.prepare(host)
@@ -213,8 +223,10 @@ def run(host, macro, args=(), **where):
 
 
 def execute(host, code, macro, args=(), **where):
+    # outside the try: a mistake in the options or the code loads nothing, so there is nothing to unload
+    warnings = check_run(host, code, macro, args, **where)
     try:
-        answer = run_code(host, code, macro, args, **where)
+        answer = run_code(host, code, macro, args, **where, warnings=warnings)
     except Busy as e:
         raise Busy(f"{e}\nThe add-in is still loaded: once {host.app} is free, run unload.") from None
     except BaseException as e:
